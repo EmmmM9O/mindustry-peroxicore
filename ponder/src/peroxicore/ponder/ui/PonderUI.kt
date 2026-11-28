@@ -1,14 +1,9 @@
 package peroxicore.ponder.ui
 
 import arc.*
-import arc.input.*
-import arc.math.*
-import arc.math.geom.*
 import arc.scene.*
-import arc.scene.event.*
 import arc.scene.ui.layout.*
 import arc.struct.*
-import arc.util.*
 import mindustry.*
 import mindustry.game.EventType.*
 import mindustry.gen.*
@@ -17,116 +12,44 @@ import mindustry.ui.fragments.*
 import mindustry.world.*
 import peroxicore.ponder.*
 import peroxicore.ponder.api.*
-import peroxicore.util.reflect.*
+import peroxicore.scene.*
 import universe.util.reflect.*
 
-var Scene.root_: Group by accessField("root")
-var Scene.touchFocuses: Any by accessFieldAny("touchFocuses")
-
+/**
+ * Ponder 的界面层。
+ *
+ * 不再自建 [Scene]、不再替换 [Core.scene]：Ponder 的 UI 就挂在全局 [POCScene] 上，
+ * 输入期间需要的演示环境（`Vars.world`、`Vars.state`、单位等）由 [SceneHook] 在分发前后包住，
+ * 因此 touch focus、焦点、样式、布局都只有一份，不会和正常 UI 互相打架。
+ */
 object PonderUI {
   val labels = Seq<WorldLabel?>()
   val freeLabels = IntQueue()
 
-  val originScene = Core.scene
-  val originTouchFocuses = Core.scene.touchFocuses
+  /**
+   * Ponder 的输入环境钩子。
+   *
+   * 只在演示界面显示时生效；[beforeInput] / [afterInput] 成对切换演示环境并覆盖整个输入分发过程，
+   * 于是对话框、时间轴等界面元素在处理事件时看到的就是演示世界。
+   */
+  val hook: SceneHook =
+    object : SceneHook {
+      private var applied = false
 
-  val scene =
-    object : Scene() {
-      val touchFocusesA = this.touchFocuses
-      val tempCoords = Vec2()
+      override fun isActive(): Boolean = PonderCore.displaying
 
-      override fun hit(stageX: Float, stageY: Float, touchable: Boolean): Element? {
-        this.root.stageToLocalCoordinates(tempCoords.set(stageX, stageY))
-        return this.root.hit(tempCoords.x, tempCoords.y, touchable)
+      override fun beforeInput(kind: SceneInputKind): Boolean {
+        applied = !PonderCore.ponderEnv
+        if (applied) PonderCore.begin()
+        return true
       }
 
-      override fun touchDown(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        originScene.touchFocuses = touchFocusesA
-        val res = super.touchDown(screenX, screenY, pointer, button)
-        PonderCore.end()
-        originScene.touchFocuses = originTouchFocuses
-        return res
-      }
-
-      override fun touchDragged(screenX: Int, screenY: Int, pointer: Int): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.touchDragged(screenX, screenY, pointer)
-        PonderCore.end()
-        return res
-      }
-
-      override fun touchUp(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.touchUp(screenX, screenY, pointer, button)
-        PonderCore.end()
-        return res
-      }
-
-      override fun mouseMoved(screenX: Int, screenY: Int): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.mouseMoved(screenX, screenY)
-        PonderCore.end()
-        return res
-      }
-
-      override fun scrolled(amountX: Float, amountY: Float): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.scrolled(amountX, amountY)
-        PonderCore.end()
-        return res
-      }
-
-      override fun keyDown(keyCode: KeyCode): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.keyDown(keyCode)
-        PonderCore.end()
-        return res
-      }
-
-      override fun keyUp(keyCode: KeyCode): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.keyUp(keyCode)
-        PonderCore.end()
-        return res
-      }
-
-      override fun keyTyped(character: Char): Boolean {
-        if (!PonderCore.ponder.display) return false
-        PonderCore.begin()
-        val res = super.keyTyped(character)
-        PonderCore.end()
-        return res
+      override fun afterInput(kind: SceneInputKind) {
+        // `end()` 没有重入保护：期间若已被 endScene 等逻辑退出，就不要再还原一次旧状态。
+        if (applied && PonderCore.ponderEnv) PonderCore.end()
+        applied = false
       }
     }
-  val emptyRoot = scene.root
-  var root: Group? = null
-    set(value) {
-      /*
-      scene.root.clearChildren()
-      value?.let {
-        scene.root.addChild(it)
-      }*/
-      scene.root_ = value ?: emptyRoot
-      field = value
-    }
-
-  fun update() {
-    scene.root_ = emptyRoot
-    scene.act()
-    scene.root_ = root ?: emptyRoot
-  }
-
-  fun resize(width: Int, height: Int) {
-    scene.resize(width, height)
-  }
 
   //  lateinit var ponderingIcon: TextureRegion
   init {
@@ -200,7 +123,8 @@ object PonderUI {
   var lastTogger: Table? = null
 
   fun load() {
-    Core.input.inputMultiplexer.addProcessor(0, scene)
+    // 全局场景已由 POCScene 接管（幂等），Ponder 只是往上面挂一个输入环境钩子。
+    POCScene.install().addHook(hook)
     //    ponderingIcon = IFiles.getModAtlas("pondering")
     val frag = Vars.ui.hudfrag.blockfrag
     val tab = frag.toggler.parent
@@ -237,13 +161,5 @@ object PonderUI {
         header.add(it).size(8 * 5f).padTop(-5f).padLeft(5f).padRight(-5f).right()
       }
     }
-  }
-
-  fun begin() {
-    Core.scene = scene
-  }
-
-  fun end() {
-    Core.scene = originScene
   }
 }

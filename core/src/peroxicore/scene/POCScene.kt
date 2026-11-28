@@ -17,12 +17,48 @@ import arc.util.*
 import arc.util.pooling.*
 import arc.util.pooling.Pool.*
 import arc.util.viewport.*
+import peroxicore.util.reflect.*
+
+/** [SceneHook] 能收到的输入类型。 */
+enum class SceneInputKind{
+  touchDown,
+  touchUp,
+  touchDragged,
+  mouseMoved,
+  scrolled,
+  keyDown,
+  keyUp,
+  keyTyped,
+}
+
+/**
+ * 叠加在 [POCScene] 之上的扩展点。
+ *
+ * 与自行新建一个 [Scene] 或替换 [Core.scene] 不同，hook 与正常 UI 共用同一棵树：
+ * touch focus、键盘/滚动焦点、样式、布局只有一份，不会出现两套场景状态互相打架。
+ *
+ * 回调成对出现，可以临时切换全局环境（例如 Ponder 把 `Vars.world` 换成演示世界）：
+ * [beforeInput] 按注册顺序调用，[afterInput] 按相反顺序调用。
+ * 注意环境切换作用于整棵场景树，所以 hook 只应在自己的 UI 独占输入时（如全屏模态对话框）激活。
+ */
+interface SceneHook{
+  /** 当前是否生效。为 false 时该 hook 不参与任何回调。 */
+  fun isActive(): Boolean = true
+
+  /** 输入分发前调用。返回 false 表示该事件不再分发给后续 hook 与默认逻辑。 */
+  fun beforeInput(kind: SceneInputKind): Boolean = true
+
+  /** 输入分发后调用，与 [beforeInput] 成对（即使 [beforeInput] 提前中断也会调用）。 */
+  fun afterInput(kind: SceneInputKind) {}
+}
 
 /**
  * [Scene] 的完整 Kotlin 移植，用来接管 [Core.scene]。
  *
  * 与 Java 版逐方法对应：公开 API 全部重写，原本 private 的字段与辅助函数也一并搬过来，
  * 只有 [root] 仍来自父类（Java 里是 final，无法自己新建）。因此行为不再受父类私有状态影响。
+ *
+ * 在不替换 [Core.scene] 的前提下扩展场景行为，用 [addHook] 注册 [SceneHook]。
  */
 class POCScene : Scene{
   companion object{
@@ -30,8 +66,11 @@ class POCScene : Scene{
      * 把 [Core.scene] 换成 [POCScene]。
      *
      * 必须在原生 Scene 已创建（客户端 UI 加载完成）之后调用；headless 或已替换时直接返回当前实例。
+     * 迁移内容：viewport、四边 margin、actionsRequestRendering、root 子树、键盘/滚动焦点、已注册的默认样式，
+     * 以及在输入处理器链中的**原位置**（场景必须继续排在 Mindustry 的 InputHandler 之前）。
      */
     @JvmStatic
+    @Suppress("UNCHECKED_CAST")
     fun install(): POCScene{
       val old = Core.scene
       if(old is POCScene) return old
@@ -45,17 +84,28 @@ class POCScene : Scene{
         scene.marginBottom = old.marginBottom
         scene.setActionsRequestRendering(old.getActionsRequestRendering())
 
+        // 原生 Scene 把默认样式存在 private 字段里（Mindustry 由 Tex.loadStyles() 注册），要一并搬过来，
+        // 否则替换后任何 Dialog()/BaseDialog() 的 getStyle() 都会抛异常。
+        for(entry in accessFieldAny<Scene, ObjectMap<Class<*>, Any?>>("styleDefaults").get(old)){
+          entry.value?.let { style -> scene.addStyle(entry.key as Class<Any>, style) }
+        }
+
         // copy first: addChild reparents, which mutates the old root's child list
         old.getElements().toArray().forEach(scene::add)
 
         old.getKeyboardFocus()?.let(scene::setKeyboardFocus)
         old.getScrollFocus()?.let(scene::setScrollFocus)
 
-        Core.input.removeProcessor(old)
+        // 原位替换输入处理器：Scene 必须仍排在 InputHandler 之前，否则 HUD 点击会被世界输入抢走。
+        val multiplexer = Core.input.inputMultiplexer
+        val index = multiplexer.processors.indexOf(old, true)
+        multiplexer.removeProcessor(old)
+        if(index == -1) multiplexer.addProcessor(scene) else multiplexer.addProcessor(index, scene)
+      }else{
+        Core.input.addProcessor(scene)
       }
 
       Core.scene = scene
-      Core.input.addProcessor(scene)
       scene.resize(Core.graphics.width, Core.graphics.height)
       return scene
     }
@@ -68,6 +118,8 @@ class POCScene : Scene{
   private val pointerScreenX = IntArray(20)
   private val pointerScreenY = IntArray(20)
   private val touchFocuses = SnapshotSeq<TouchFocus>(true, 4, TouchFocus::class.java)
+  /** 输入/更新扩展点，见 [SceneHook]。回调过程中允许增删（遍历用快照副本）。 */
+  private val hooks = Seq<SceneHook>()
 
   private var viewportC: Viewport = object : ScreenViewport(){
     override fun calculateScissors(batchTransform: Mat, area: Rect, scissor: Rect){
@@ -99,6 +151,39 @@ class POCScene : Scene{
   override fun <T> getStyle(type: Class<T>): T{
     return (styleDefaults.get(type)
       ?: throw IllegalArgumentException("No default style for type: " + type.simpleName)) as T
+  }
+
+  /** 注册一个扩展点，同一实例重复注册是空操作。 */
+  fun addHook(hook: SceneHook){
+    if(hooks.any { it === hook }) return
+    hooks.add(hook)
+  }
+
+  /** 移除扩展点。 */
+  fun removeHook(hook: SceneHook): Boolean = hooks.remove(hook, true)
+
+  /**
+   * 把一次输入分发包进 hook 环境。
+   *
+   * 某个 hook 的 [SceneHook.beforeInput] 返回 false 时不再分发（直接返回 false），
+   * 但 [SceneHook.afterInput] 仍会对已进入的 hook 逆序调用。
+   */
+  private inline fun withInput(kind: SceneInputKind, dispatch: () -> Boolean): Boolean{
+    val entered = ArrayList<SceneHook>(hooks.size)
+    var proceed = true
+    try{
+      for(hook in hooks){
+        if(!hook.isActive()) continue
+        entered.add(hook)
+        if(!hook.beforeInput(kind)){
+          proceed = false
+          break
+        }
+      }
+      return if(proceed) dispatch() else false
+    }finally{
+      for(i in entered.size - 1 downTo 0) entered[i].afterInput(kind)
+    }
   }
 
   override fun <T> hasStyle(type: Class<T>): Boolean{
@@ -293,7 +378,10 @@ class POCScene : Scene{
     return over
   }
 
-  override fun touchDown(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean{
+  override fun touchDown(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean =
+    withInput(SceneInputKind.touchDown) { touchDownInternal(screenX, screenY, pointer, button) }
+
+  private fun touchDownInternal(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean{
     if(!isInsideViewport(screenX, screenY)) return false
 
     pointerTouched[pointer] = true
@@ -321,7 +409,10 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun touchDragged(screenX: Int, screenY: Int, pointer: Int): Boolean{
+  override fun touchDragged(screenX: Int, screenY: Int, pointer: Int): Boolean =
+    withInput(SceneInputKind.touchDragged) { touchDraggedInternal(screenX, screenY, pointer) }
+
+  private fun touchDraggedInternal(screenX: Int, screenY: Int, pointer: Int): Boolean{
     pointerScreenX[pointer] = screenX
     pointerScreenY[pointer] = screenY
     mouseScreenX = screenX
@@ -353,7 +444,10 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun touchUp(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean{
+  override fun touchUp(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean =
+    withInput(SceneInputKind.touchUp) { touchUpInternal(screenX, screenY, pointer, button) }
+
+  private fun touchUpInternal(screenX: Int, screenY: Int, pointer: Int, button: KeyCode): Boolean{
     pointerTouched[pointer] = false
     pointerScreenX[pointer] = screenX
     pointerScreenY[pointer] = screenY
@@ -386,7 +480,10 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun mouseMoved(screenX: Int, screenY: Int): Boolean{
+  override fun mouseMoved(screenX: Int, screenY: Int): Boolean =
+    withInput(SceneInputKind.mouseMoved) { mouseMovedInternal(screenX, screenY) }
+
+  private fun mouseMovedInternal(screenX: Int, screenY: Int): Boolean{
     if(!isInsideViewport(screenX, screenY)) return false
 
     mouseScreenX = screenX
@@ -407,7 +504,10 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun scrolled(amountX: Float, amountY: Float): Boolean{
+  override fun scrolled(amountX: Float, amountY: Float): Boolean =
+    withInput(SceneInputKind.scrolled) { scrolledInternal(amountX, amountY) }
+
+  private fun scrolledInternal(amountX: Float, amountY: Float): Boolean{
     val target = getScrollFocus() ?: root
 
     screenToStageCoordinates(tempCoords.set(mouseScreenX.toFloat(), mouseScreenY.toFloat()))
@@ -424,7 +524,9 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun keyDown(keyCode: KeyCode): Boolean{
+  override fun keyDown(keyCode: KeyCode): Boolean = withInput(SceneInputKind.keyDown) { keyDownInternal(keyCode) }
+
+  private fun keyDownInternal(keyCode: KeyCode): Boolean{
     val target = getKeyboardFocus() ?: root
     val event = Pools.obtain(InputEvent::class.java) { InputEvent() }
     event.type = InputEvent.InputEventType.keyDown
@@ -435,7 +537,9 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun keyUp(keyCode: KeyCode): Boolean{
+  override fun keyUp(keyCode: KeyCode): Boolean = withInput(SceneInputKind.keyUp) { keyUpInternal(keyCode) }
+
+  private fun keyUpInternal(keyCode: KeyCode): Boolean{
     val target = getKeyboardFocus() ?: root
     val event = Pools.obtain(InputEvent::class.java) { InputEvent() }
     event.type = InputEvent.InputEventType.keyUp
@@ -446,7 +550,9 @@ class POCScene : Scene{
     return handled
   }
 
-  override fun keyTyped(character: Char): Boolean{
+  override fun keyTyped(character: Char): Boolean = withInput(SceneInputKind.keyTyped) { keyTypedInternal(character) }
+
+  private fun keyTypedInternal(character: Char): Boolean{
     val target = getKeyboardFocus() ?: root
     val event = Pools.obtain(InputEvent::class.java) { InputEvent() }
     event.type = InputEvent.InputEventType.keyTyped

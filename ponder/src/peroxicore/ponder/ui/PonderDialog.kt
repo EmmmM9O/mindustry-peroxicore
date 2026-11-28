@@ -441,7 +441,7 @@ open class PonderDialog :
       override fun exit(event: InputEvent, x: Float, y: Float, pointer: Int, toActor: Element) {}
       fun isOver(element: Element, x: Float, y: Float): Boolean {
         element.localToStageCoordinates(Tmp.v1.set(x, y))
-        Log.info("scene ${Core.scene} ${PonderUI.scene}")
+        Log.info("scene ${Core.scene}")
         val hit = Core.scene.hit(Tmp.v1.x, Tmp.v1.y, true)
         Log.info("hit $hit")
         return hit != null && hit.isDescendantOf(element)

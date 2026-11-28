@@ -113,6 +113,10 @@ object PonderCore : ApplicationListener, TimelineContext {
 
   var ponderEnv = false
 
+  /** 演示界面是否已创建并正在显示。 */
+  val displaying: Boolean
+    get() = this::ponder.isInitialized && ponder.display
+
   fun hovered(): Displayable? = input.hovered()
 
   var scene: PonderScene? = null
@@ -127,9 +131,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   override fun resize(
     width: Int,
     height: Int,
-  ) {
-    PonderUI.resize(width, height)
-  }
+  ) {}
 
   override fun pause() {}
 
@@ -241,7 +243,6 @@ object PonderCore : ApplicationListener, TimelineContext {
     PonderRegistry.load()
     loadCialloScripts()
     PonderUI.load()
-    PonderUI.root = ponder.world
     Events.fire(PonderTrigger.load)
     Time.run(1f) {
 //      PonderRegistry.show(Blocks.electrolyzer)
@@ -355,11 +356,9 @@ object PonderCore : ApplicationListener, TimelineContext {
       y = 16f
     }
 
-    PonderUI.update()
     input.update()
     input.render()
     renderer.render()
-
     rendering = false
     Draw.flush()
     if (!jump) {
@@ -394,7 +393,6 @@ object PonderCore : ApplicationListener, TimelineContext {
     renderer.begin()
     PonderGroups.begin()
     ponder.begin()
-    PonderUI.begin()
     Events.fire(PonderTrigger.begin)
   }
 
@@ -409,7 +407,6 @@ object PonderCore : ApplicationListener, TimelineContext {
     renderer.end()
     PonderGroups.end()
     ponder.end()
-    PonderUI.end()
     Events.fire(PonderTrigger.end)
   }
 
