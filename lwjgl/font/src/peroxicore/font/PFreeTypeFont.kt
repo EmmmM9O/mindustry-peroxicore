@@ -84,7 +84,15 @@ private constructor(
   )
 
   /** Shapes a single logical line (must not contain newlines) and returns its placed glyphs. */
-  fun shape(text: CharSequence): List<ShapedGlyph> {
+  fun shape(text: CharSequence): List<ShapedGlyph> = shape(text, ligatures = true)
+
+  /**
+   * Shapes a single logical line, optionally with shaping features disabled.
+   *
+   * Editing views need [ligatures] off: HarfBuzz merges `"->"` into one glyph, which breaks any
+   * caret position computed by counting characters. Labels keep them on.
+   */
+  fun shape(text: CharSequence, ligatures: Boolean): List<ShapedGlyph> {
     if (text.isEmpty()) return emptyList()
     val utf8 = encodeUtf8(text)
     try {
@@ -92,7 +100,7 @@ private constructor(
       HarfBuzz.hb_buffer_clear_contents(hbBuffer)
       HarfBuzz.hb_buffer_add_utf8(hbBuffer, utf8, 0, utf8.remaining())
       HarfBuzz.hb_buffer_guess_segment_properties(hbBuffer)
-      HarfBuzz.hb_shape(hbFont, hbBuffer, null)
+      HarfBuzz.hb_shape(hbFont, hbBuffer, if (ligatures) null else noLigatureFeatures)
 
       val infos = HarfBuzz.hb_buffer_get_glyph_infos(hbBuffer)
       val positions = HarfBuzz.hb_buffer_get_glyph_positions(hbBuffer)
@@ -231,6 +239,10 @@ private constructor(
    * the given [baseX]/[baseY] baseline in world units with the supplied packed tint color. Glyphs
    * are uploaded into the active sprite batch in a single call. [scaleX]/[scaleY] scale the text
    * size around the baseline (a glyph's advance and bitmap are multiplied by the scale).
+   *
+   * @param colorPacked single tint for every glyph; ignored when [tint] is given
+   * @param tint optional per-glyph packed colors, indexed like [glyphs] (a `null` entry falls back
+   *   to [colorPacked]); lets an editor paint highlight runs in one batch
    */
   fun draw(
     glyphs: List<ShapedGlyph>,
@@ -240,6 +252,7 @@ private constructor(
     start: Int = 0,
     scaleX: Float = 1f,
     scaleY: Float = 1f,
+    tint: FloatArray? = null,
   ) {
     if (glyphs.isEmpty()) return
     var count = start
@@ -247,6 +260,7 @@ private constructor(
       val shaped = glyphs[i]
       val g = glyphData(shaped.glyph) ?: continue
       if (count + 24 > verts.size) verts = verts.copyOf((verts.size + 24) * 2)
+      val color = tint?.getOrNull(i) ?: colorPacked
       count +=
         appendGlyph(
           verts,
@@ -254,7 +268,7 @@ private constructor(
           g,
           baseX + shaped.x * scaleX,
           baseY + shaped.y * scaleY,
-          colorPacked,
+          color,
           scaleX,
           scaleY,
         )
@@ -263,6 +277,25 @@ private constructor(
       Draw.vert(atlasTexture, verts, 0, count)
     }
   }
+
+  /**
+   * X position of every character boundary of [text] after [shape], in the same units as
+   * [ShapedGlyph.x].
+   *
+   * The result has `text.length + 1` entries, so `result[i]` is where character `i` starts — which
+   * is what a caret needs. Only meaningful for text shaped with `ligatures = false`; with ligatures
+   * on, several characters share an entry.
+   */
+  fun caretPositions(text: CharSequence, glyphs: List<ShapedGlyph>): FloatArray =
+    caretPositionsOf(text, glyphs)
+
+  /**
+   * Character index each shaped glyph starts at.
+   *
+   * Lets callers color a glyph from the token covering its source character. One entry per glyph.
+   */
+  fun glyphCharIndices(text: CharSequence, glyphs: List<ShapedGlyph>): IntArray =
+    glyphCharIndicesOf(text, glyphs)
 
   // -----------------------------------------------------------------------------------
   // Internals
@@ -331,6 +364,89 @@ private constructor(
 
   companion object {
     private const val NULL = 0L
+
+    /**
+     * X position of every character boundary of [text] after shaping, in the same units as
+     * [ShapedGlyph.x]; entry `i` is where character `i` starts.
+     *
+     * Only meaningful for text shaped with ligatures disabled; with ligatures on, several
+     * characters share one glyph and therefore one entry.
+     */
+    @JvmStatic
+    fun caretPositionsOf(text: CharSequence, glyphs: List<ShapedGlyph>): FloatArray {
+      val out = FloatArray(text.length + 1)
+      if (glyphs.isEmpty()) return out
+
+      val byteToChar = byteToCharIndices(text)
+      var endX = 0f
+      for (g in glyphs) {
+        val index = byteToChar.getOrNull(g.cluster) ?: continue
+        if (index in out.indices) out[index] = g.x
+        endX = g.x + g.advanceX
+      }
+      // Characters after the last shaped cluster (e.g. trailing spaces) sit at the line's end.
+      // Start at `lastIndex + 1` so the last real boundary keeps the position it was given.
+      val lastIndex = (byteToChar.getOrNull(glyphs.last().cluster) ?: text.length).coerceIn(0, text.length)
+      for (i in (lastIndex + 1)..text.length) out[i] = endX
+      return out
+    }
+
+    /**
+     * Character index each shaped glyph starts at; one entry per glyph.
+     *
+     * Lets callers color a glyph from the token covering its source character.
+     */
+    @JvmStatic
+    fun glyphCharIndicesOf(text: CharSequence, glyphs: List<ShapedGlyph>): IntArray {
+      if (glyphs.isEmpty()) return IntArray(0)
+      val byteToChar = byteToCharIndices(text)
+      return IntArray(glyphs.size) { i ->
+        (byteToChar.getOrNull(glyphs[i].cluster) ?: text.length).coerceIn(0, text.length)
+      }
+    }
+
+    /**
+     * Maps UTF-8 byte offsets (what HarfBuzz reports as cluster values) back to char indices in
+     * [text]. Every byte of a multi-byte sequence maps to the same character.
+     */
+    @JvmStatic
+    internal fun byteToCharIndices(text: CharSequence): IntArray {
+      val bytes = text.toString().toByteArray(Charsets.UTF_8)
+      val map = IntArray(bytes.size + 1) { text.length }
+      var byte = 0
+      var char = 0
+      while (char < text.length) {
+        val c = text[char]
+        val len =
+          when {
+            c.code < 0x80 -> 1
+            c.code < 0x800 -> 2
+            Character.isHighSurrogate(c) && char + 1 < text.length -> 4
+            else -> 3
+          }
+        for (k in 0 until len) if (byte + k <= bytes.size) map[byte + k] = char
+        byte += len
+        char += if (len == 4) 2 else 1
+      }
+      return map
+    }
+
+    /**
+     * Shaping features that disable the common ligature sets, for editing views where one glyph
+     * must correspond to one character.
+     */
+    private val noLigatureFeatures: hb_feature_t.Buffer by lazy {
+      val tags = listOf("liga", "clig", "dlig", "hlig", "calt")
+      hb_feature_t.calloc(tags.size).also { buffer ->
+        tags.forEachIndexed { index, tag ->
+          buffer[index]
+            .tag(HarfBuzz.hb_tag_from_string(tag))
+            .value(0)
+            .start(HarfBuzz.HB_FEATURE_GLOBAL_START)
+            .end(HarfBuzz.HB_FEATURE_GLOBAL_END)
+        }
+      }
+    }
 
     /** Loads a font face from a filesystem path (see [load]). */
     @JvmStatic

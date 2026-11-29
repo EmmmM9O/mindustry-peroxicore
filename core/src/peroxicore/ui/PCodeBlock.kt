@@ -12,6 +12,7 @@ import arc.util.Align
 import mindustry.*
 import mindustry.gen.*
 import mindustry.ui.*
+import peroxicore.PConfig
 
 /**
  * Builds the text actor displayed by a [PCodeBlock].
@@ -125,6 +126,19 @@ open class LabelCodeTextFactory @JvmOverloads constructor(
 }
 
 /**
+ * The [CodeTextFactory] every code block should use by default.
+ *
+ * [peroxicore.PConfig.ui] wins: when a module (the `lwjgl` font module) installs a factory there,
+ * all code blocks and markdown fenced blocks get it without core knowing about LWJGL. Otherwise an
+ * arc bitmap-font [LabelCodeTextFactory] is built from [font] and the configured palette.
+ *
+ * @param font font for the fallback factory; `null` resolves to `Fonts.monospace` on first use
+ */
+fun configuredCodeTextFactory(font: Font? = null): CodeTextFactory =
+  PConfig.ui.codeTextFactory.get()
+    ?: LabelCodeTextFactory(font, palette = PConfig.ui.codePalette.get())
+
+/**
  * A standalone code block element modeled after the markdown module's `DrawCodeBlock`:
  * non-wrapping, horizontally scrollable source text with an optional line-number gutter, the
  * language tag and a copy-to-clipboard button in the top-right corner.
@@ -146,7 +160,7 @@ open class LabelCodeTextFactory @JvmOverloads constructor(
  */
 open class PCodeBlock @JvmOverloads constructor(
   val code: String,
-  val textFactory: CodeTextFactory = LabelCodeTextFactory(),
+  val textFactory: CodeTextFactory = configuredCodeTextFactory(),
   val tokens: List<CodeToken> = emptyList(),
   val language: String = "",
   val fontScale: Float = 1f,

@@ -226,8 +226,26 @@ class POCScene : Scene{
     return hit(mousex, mousey, true) != null
   }
 
+  /**
+   * 是否存在「会吃输入」的对话框。
+   *
+   * 只有**模态** Dialog 才算：Mindustry 用这个值来停掉世界的建造、选择、缩放、指挥等操作，
+   * 而非模态的浮动窗口（例如 [[peroxicore.ui.PMobileDialog]]）本来就该让玩家继续玩，
+   * 哪怕焦点正落在窗口里的输入框上也一样。
+   */
   override fun hasDialog(): Boolean{
-    return getScrollFocus() is Dialog || getKeyboardFocus()?.isDescendantOf { e -> e is Dialog } == true
+    return dialogOf(getScrollFocus())?.isModal == true ||
+      dialogOf(getKeyboardFocus())?.isModal == true
+  }
+
+  /** 焦点元素自己或其祖先里最近的 [Dialog]。 */
+  private fun dialogOf(element: Element?): Dialog?{
+    var current = element
+    while(current != null){
+      if(current is Dialog) return current
+      current = current.parent
+    }
+    return null
   }
 
   override fun hasKeyboard(): Boolean{
@@ -239,11 +257,9 @@ class POCScene : Scene{
   }
 
   override fun getDialog(): Dialog?{
-    val keyboard = getKeyboardFocus()
-    if(keyboard is Dialog) return keyboard
-    val scroll = getScrollFocus()
-    if(scroll is Dialog) return scroll
-    return null
+    val keyboard = dialogOf(getKeyboardFocus())
+    if(keyboard != null) return keyboard
+    return dialogOf(getScrollFocus())
   }
 
   override fun draw(){

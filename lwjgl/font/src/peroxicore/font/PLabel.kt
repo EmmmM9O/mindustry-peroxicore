@@ -48,7 +48,9 @@ class PLabel(font: PFreeTypeFont, text: CharSequence = "") : Element() {
   var segments: List<Segment> = emptyList()
     private set
 
-  private var labelAlign = Align.left
+  // Vertically top-aligned and horizontally left-aligned by default: a code block stretched by a
+  // ScrollPane must start at the top of its box, not be centred in it.
+  private var labelAlign = Align.topLeft
   private var lineAlign = Align.left
 
   var fontScaleX: Float = 1f
@@ -274,6 +276,8 @@ class PLabel(font: PFreeTypeFont, text: CharSequence = "") : Element() {
 
   private fun effAscent() = font.ascent * fontScaleY
 
+  private fun effCapHeight() = font.capHeight * fontScaleY
+
   private fun effDescent() = font.descent * fontScaleY
 
   private fun effLineHeight() = font.lineHeight * fontScaleY
@@ -319,16 +323,21 @@ class PLabel(font: PFreeTypeFont, text: CharSequence = "") : Element() {
     val lineHeight = effLineHeight()
     val totalH = l.size * lineHeight
 
-    val firstBaseline =
+    // Baselines are measured from the *cap top* of each line: PFreeTypeFont draws from the
+    // baseline, so dropping by capHeight puts the capitals where the layout expects them. Using
+    // FreeType's ascender here (taller than cap height) pushed the text below its line box.
+    val cap = effCapHeight()
+    val firstLineTop =
       when {
-        (labelAlign and Align.top) != 0 -> contentY + contentH - effAscent()
-        (labelAlign and Align.bottom) != 0 -> contentY + (contentH - totalH) + effAscent()
-        else -> contentY + (contentH - totalH) / 2f + effAscent()
+        (labelAlign and Align.top) != 0 -> contentY + contentH
+        (labelAlign and Align.bottom) != 0 -> contentY + (contentH - totalH) + lineHeight
+        else -> contentY + (contentH - totalH) / 2f + lineHeight
       }
 
     for (li in l.indices) {
       val line = l[li]
-      val baseline = firstBaseline - li * lineHeight
+      val lineTop = firstLineTop - li * lineHeight
+      val baseline = lineTop - cap
       var pen =
         when {
           (lineAlign and Align.right) != 0 -> contentX + contentW - line.width

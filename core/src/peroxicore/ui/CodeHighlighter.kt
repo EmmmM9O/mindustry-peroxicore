@@ -66,6 +66,31 @@ open class CodePalette @JvmOverloads constructor(
     CodeTokenType.OPERATOR -> operator
   }
 
+  /** Shallow copy; the color objects are shared, so treat a copy as read-only. */
+  fun copy(
+    comment: Color? = this.comment,
+    string: Color? = this.string,
+    number: Color? = this.number,
+    keyword: Color? = this.keyword,
+    function: Color? = this.function,
+    symbol: Color? = this.symbol,
+    operator: Color? = this.operator,
+    background: Color? = this.background,
+    foreground: Color? = this.foreground,
+  ): CodePalette {
+    val copy = CodePalette()
+    copy.comment = comment
+    copy.string = string
+    copy.number = number
+    copy.keyword = keyword
+    copy.function = function
+    copy.symbol = symbol
+    copy.operator = operator
+    copy.background = background
+    copy.foreground = foreground
+    return copy
+  }
+
   companion object {
     /** Tokyo Night (default). */
     fun tokyoNight(): CodePalette = CodePalette()

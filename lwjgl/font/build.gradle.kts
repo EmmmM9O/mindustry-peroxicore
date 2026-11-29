@@ -13,6 +13,11 @@ dependencies {
   implementation(Library.lwjglVersion("freetype"))
   implementation(Library.lwjglVersion("harfbuzz"))
 
+  // The pure-logic tests (cluster/caret bookkeeping) reference PFreeTypeFont, whose supertypes
+  // come from arc; they need arc and the game classes on the test classpath.
+  testImplementation(project(":core"))
+  testImplementation(Library.mindustry)
+
   ksp(project(":ksp"))
   kotlinCompilerPluginClasspath(project(":compiler-plugin"))
 

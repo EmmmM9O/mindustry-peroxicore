@@ -3,6 +3,7 @@ package peroxicore
 import arc.*
 import arc.freetype.*
 import arc.scene.ui.*
+import arc.scene.ui.layout.*
 import arc.util.*
 import mindustry.*
 import mindustry.mod.*
@@ -20,6 +21,26 @@ import peroxicore.font.*
 class PeroxiCoreLwjglFont : Mod() {
   init {
     Configuration.HARFBUZZ_LIBRARY_NAME.set("freetype")
+
+    // Install the shaped code-block renderer for every PCodeBlock / markdown code block in the
+    // game. Lazy: PLabelCodeTextFactory sizes itself through Scl and reads bundled font bytes, both
+    // of which need loaded assets, and mod init runs before the client is up.
+    PConfig {
+      codeTextFactory {
+        PLabelCodeTextFactory(palette = PConfig.ui.codePalette.get()).also { factory ->
+          // Keep a factory built early in sync with later palette changes.
+          PConfig.ui.codePalette.onChanged { factory.palette = it }
+        }
+      }
+
+      // Editable code areas (PCodeArea) need their own back end: the same shaped font, but with
+      // caret geometry. One shared face so the glyph atlas is not duplicated per editor.
+      codeTextRenderer {
+        FreeTypeCodeTextRenderer(
+          PFreeTypeFont.load(PLabelCodeTextFactory.bundledMonoBytes(), Scl.scl(19f).toInt())
+        )
+      }
+    }
   }
 
   override fun init() {

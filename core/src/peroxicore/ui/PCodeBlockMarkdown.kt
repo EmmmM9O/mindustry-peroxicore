@@ -5,6 +5,7 @@ import arc.scene.ui.*
 import arc.util.pooling.*
 import mindustry.ui.*
 import org.commonmark.node.*
+import peroxicore.PConfig
 import universe.ui.markdown.*
 
 /**
@@ -64,12 +65,15 @@ class PCodeBlockDraw private constructor() : Markdown.MarkdownDraw(), Markdown.A
   override fun prefHeight(): Float = realHeight
 
   override fun setup(scope: RendererContext.Scope) {
-    realWidth = scope.boundX - scope.marginRight - offsetX
+    // Use exactly the width the document can give us. Reporting the *content* width would make
+    // RendererContext.draw scale width and height down proportionally when the line is too long,
+    // which squashes the block — it has its own horizontal ScrollPane for that.
+    realWidth = (scope.boundX - scope.marginRight - offsetX).coerceAtLeast(0f)
 
     val tokens = highlighter?.highlight(code) ?: emptyList()
     val b = PCodeBlock(code, textFactory, tokens, tag, fontScale, sliderStyle = sliderStyle)
-    // Mirror the markdown module's DrawCodeBlock: the block is as tall as its content (text,
-    // gutter and block margin), and the scroll pane gets the width handed down by the layout.
+    // The block's own preferred height: text lines, gutter and margins. Width does not affect it
+    // because the code never wraps.
     b.validate()
     realHeight = b.prefHeight
     block = b
@@ -81,17 +85,19 @@ class PCodeBlockDraw private constructor() : Markdown.MarkdownDraw(), Markdown.A
 /**
  * [MarkdownProvider] rendering fenced and indented code blocks with [PCodeBlock].
  *
- * Pass a [CodeTextFactory] to change how the source is drawn; the `lwjgl` font module provides
- * `peroxicore.font.PLabelCodeTextFactory`, which renders through a ligature-aware `PLabel`. When no
- * factory is given, the markdown style's `codeFont` is used through [LabelCodeTextFactory].
+ * When no [textFactory] is given, [configuredCodeTextFactory] is used, so the `lwjgl` font module
+ * can install its ligature-aware `peroxicore.font.PLabelCodeTextFactory` through
+ * [peroxicore.PConfig] and every markdown document gets it; without such an install the fallback is
+ * an arc [Label] using the markdown style's `codeFont`.
  *
- * [highlighterResolver] picks a [CodeHighlighter] from the fenced block's language tag. It
- * defaults to [CodeHighlighterResolver.DEFAULT], which highlights untagged and
- * ```` ```ciallo ```` blocks as Ciallo and ```` ```kotlin ````/`kt`/`kts` as Kotlin.
+ * [highlighterResolver] picks a [CodeHighlighter] from the fenced block's language tag. When left
+ * `null` the one configured in [peroxicore.PConfig.ui] is read at draw time — by default it
+ * highlights untagged and ```` ```ciallo ```` blocks as Ciallo and ```` ```kotlin ````/`kt`/`kts`
+ * as Kotlin. Install a `null` resolver in [peroxicore.PConfig] to turn highlighting off globally.
  */
 open class PCodeBlockProvider @JvmOverloads constructor(
   var textFactory: CodeTextFactory? = null,
-  var highlighterResolver: CodeHighlighterResolver? = CodeHighlighterResolver.DEFAULT,
+  var highlighterResolver: CodeHighlighterResolver? = null,
 ) : BaseProvider() {
 
   override fun RendererContext.add(node: FencedCodeBlock) = codeBlock(node.literal, node.info ?: "")
@@ -105,12 +111,12 @@ open class PCodeBlockProvider @JvmOverloads constructor(
       val language = tag.trim()
       draw(
         PCodeBlockDraw.get(
-          textFactory ?: LabelCodeTextFactory(mdStyle.codeFont.fontModifier ?: Fonts.monospace),
+          textFactory ?: configuredCodeTextFactory(mdStyle.codeFont.fontModifier ?: Fonts.monospace),
           literal.removeSuffix("\n"),
           language,
           mdStyle.sliderStyle,
           fontScale,
-          highlighterResolver?.resolve(language),
+          (highlighterResolver ?: PConfig.ui.highlighterResolver.get())?.resolve(language),
         )
       )
     }

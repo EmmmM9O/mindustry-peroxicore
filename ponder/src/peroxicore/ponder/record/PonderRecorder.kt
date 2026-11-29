@@ -591,6 +591,7 @@ object PonderRecorder {
     out.append("  keyframes {\n")
     out.append("    world(${map.width}, ${map.height}) {\n")
     appendMapDsl(out, map)
+    out.append("    }\n")
     keyframes
       .sortedBy { it.tick }
       .forEach { keyframe ->

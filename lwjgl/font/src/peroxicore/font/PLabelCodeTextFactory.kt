@@ -5,6 +5,7 @@ import arc.graphics.*
 import arc.scene.*
 import arc.scene.ui.layout.*
 import arc.util.Align
+import peroxicore.*
 import peroxicore.ui.*
 
 /**
@@ -87,8 +88,10 @@ open class PLabelCodeTextFactory @JvmOverloads constructor(
     /** Path of the JetBrains Mono face shipped inside the markdown module. */
     const val BUNDLED_MONO_PATH = "fonts/JetBrainsMono.ttf"
 
-    private fun bundledMonoBytes(): ByteArray {
-      PLabelCodeTextFactory::class.java.classLoader
+    /** Raw bytes of the bundled JetBrains Mono face, for callers that build their own font. */
+    @JvmStatic
+    fun bundledMonoBytes(): ByteArray {
+      PeroxiCore::class.java.classLoader
         ?.getResourceAsStream(BUNDLED_MONO_PATH)
         ?.use { return it.readBytes() }
       // Internal assets are readable this way on both desktop and mobile.

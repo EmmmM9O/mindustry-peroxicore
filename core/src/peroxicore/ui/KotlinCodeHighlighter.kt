@@ -37,14 +37,28 @@ object KotlinCodeHighlighter : CodeHighlighter {
       val next = nextSignificant(tokens)
 
       val out = ArrayList<CodeToken>(tokens.size)
+      // Depth of `${ ... }` interpolation. Inside it, tokens are lexed in the default mode, so the
+      // closing `}` arrives as RCURL instead of a string fragment and must be coloured as part of
+      // the string literal it belongs to.
+      var interpolationDepth = 0
+
       for (i in tokens.indices) {
         val token = tokens[i]
         if (token.type in ignoredTokens) continue
 
+        // `<expr>` opens an interpolation; the `}` that closes it is an RCURL at depth > 0.
+        val closesInterpolation =
+          token.type == KotlinLexer.Tokens.RCURL && interpolationDepth > 0
+        if (closesInterpolation) interpolationDepth--
+
         val prevType = previous[i].takeIf { it >= 0 }?.let { tokens[it].type }
         val nextType = next[i].takeIf { it >= 0 }?.let { tokens[it].type }
-        val type = classify(token, prevType, nextType) ?: continue
-        out.add(CodeToken(token.start, token.end, type))
+        val type =
+          if (closesInterpolation) CodeTokenType.STRING
+          else classify(token, prevType, nextType)
+        if (type != null) out.add(CodeToken(token.start, token.end, type))
+
+        if (token.type in interpolationOpeners) interpolationDepth++
       }
       out
     } catch (_: Exception) {
@@ -185,8 +199,11 @@ object KotlinCodeHighlighter : CodeHighlighter {
       KotlinLexer.Tokens.UNICODE_CLASS_NL,
     )
 
-  private val commentTokens =
-    setOf(
+  /** Tokens that start a `${ ... }` interpolation and switch back to the default lexer mode. */
+  private val interpolationOpeners =
+    setOf(KotlinLexer.Tokens.LineStrExprStart, KotlinLexer.Tokens.MultiLineStrExprStart)
+
+  private val commentTokens = setOf(
       KotlinLexer.Tokens.DelimitedComment,
       KotlinLexer.Tokens.LineComment,
       KotlinLexer.Tokens.Inside_Comment,

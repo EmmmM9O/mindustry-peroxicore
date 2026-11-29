@@ -4,6 +4,7 @@ import arc.*
 import arc.scene.ui.*
 import mindustry.ui.*
 import mindustry.ui.dialogs.*
+import peroxicore.PConfig
 import peroxicore.ui.*
 
 /**
@@ -19,7 +20,10 @@ open class CodePreviewDialog : BaseDialog("") {
   /** 代码块渐变/前景与底色；默认 Tokyo Night。 */
   var palette: CodePalette = CodePalette()
 
-  /** 代码块的文字渲染器；`null` 时用 arc Label 版默认实现（跟随 [palette]）。 */
+  /**
+   * 代码块的文字渲染器；`null` 时用 [peroxicore.PConfig.ui] 里装的工厂（lwjgl font 模块会装
+   * `PLabelCodeTextFactory`），没装则退回 arc Label 版并跟随 [palette]。
+   */
   var textFactory: CodeTextFactory? = null
 
   /** 对话框宽高占视口的最大比例。 */
@@ -43,7 +47,9 @@ open class CodePreviewDialog : BaseDialog("") {
     val tokens = highlighterResolver.resolve(language)?.highlight(text) ?: emptyList()
     val block = PCodeBlock(
       code = text,
-      textFactory = textFactory ?: LabelCodeTextFactory(palette = palette),
+      // 显式传入 > PConfig 里装的（lwjgl font）> [palette] 的 arc Label 兜底。
+      textFactory =
+        textFactory ?: PConfig.ui.codeTextFactory.get() ?: LabelCodeTextFactory(palette = palette),
       tokens = tokens,
       language = language,
     )
