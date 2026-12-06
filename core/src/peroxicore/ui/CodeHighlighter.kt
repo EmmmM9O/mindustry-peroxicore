@@ -126,11 +126,15 @@ fun interface CodeHighlighterResolver {
     /** Tags that map to [KotlinCodeHighlighter]. */
     val KOTLIN_TAGS: Set<String> = setOf("kotlin", "kt", "kts")
 
-    /** Ciallo + Kotlin, matching an empty tag as Ciallo. */
+    /** Tags that map to [JavaScriptCodeHighlighter]. */
+    val JAVASCRIPT_TAGS: Set<String> = setOf("javascript", "js", "mjs", "cjs", "jsx")
+
+    /** Ciallo + Kotlin + JavaScript, matching an empty tag as Ciallo. */
     val DEFAULT: CodeHighlighterResolver = CodeHighlighterResolver { tag ->
       when (tag.trim().lowercase()) {
         in CIALLO_TAGS -> peroxicore.ciallo.CialloCodeHighlighter
         in KOTLIN_TAGS -> KotlinCodeHighlighter
+        in JAVASCRIPT_TAGS -> JavaScriptCodeHighlighter
         else -> null
       }
     }

@@ -18,6 +18,8 @@ build-system: Gradle
 - `src/peroxicore/util/` — 日志等通用工具。
 - `src/peroxicore/{files,graphics,input,ui,mod}/` — 各类宿主封装。
 - `antlr/Ciallo.g4` — Ciallo 语法（ANTLR 生成到 `peroxicore.parsers`）。
+- `antlr/javascript/JavaScriptLexer.g4` — JavaScript 词法（复制自 `tmp/javascript`），其引用的
+  `JavaScriptLexerBase` 由 `src/peroxicore/parsers/JavaScriptLexerBase.kt` 提供 Kotlin 移植。
 - `test/` — 测试源码（`*Test`）。
 - `docs/` — 面向人的模块文档。
 

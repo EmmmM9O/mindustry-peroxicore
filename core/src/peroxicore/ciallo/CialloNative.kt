@@ -123,6 +123,12 @@ class CialloNative(val name: String) {
     overloads += CialloNativeOverload(parameters, function)
   }
 
+  /** Every strict signature, for completion and documentation; untyped overloads are omitted. */
+  fun parameterLists(): List<List<CialloType>> = overloads.mapNotNull { it.parameters }
+
+  /** True when an untyped overload accepts anything, so no argument list can fail. */
+  val acceptsAnything: Boolean get() = overloads.any { it.parameters == null }
+
   fun invoke(context: CialloCallContext, args: List<CialloValue>): CialloValue {
     val typed = overloads.mapNotNull { overload ->
       overload.parameters?.let { it to overload.function }

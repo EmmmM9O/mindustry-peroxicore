@@ -26,7 +26,9 @@ import peroxicore.*
  * - drawing is [renderer]: [ArcCodeTextRenderer] for arc bitmap fonts (core), or
  *   `peroxicore.font.FreeTypeCodeTextRenderer` for the LWJGL FreeType + HarfBuzz pipeline, which
  *   brings real shaping and ligatures;
- * - completion is [CodeLanguage.completer], triggered by `Ctrl+Space` (Tab inserts an indent level);
+ * - completion is [CodeLanguage.completer], offered automatically while typing (see
+ *   [autoComplete]) and on `Ctrl+Space`; `Up`/`Down`/`PageUp`/`PageDown` browse, `Enter`/`Tab`
+ *   accept, `Escape` dismisses (Tab otherwise inserts an indent level);
  * - indentation is [CodeLanguage.indentation], applied on Enter;
  * - [CodeLanguage.pairs] gives auto-closing and skip-over behaviour.
  *
@@ -164,7 +166,25 @@ open class PCodeArea @JvmOverloads constructor(
   private var layoutDirty = true
   private var lastLaidOutText: String? = null
 
+  /** Offers candidates while typing, in addition to `Ctrl+Space`. */
+  var autoComplete: Boolean = true
+
+  /** Minimum typed prefix before [autoComplete] opens the popup; member completion after `.` ignores it. */
+  var autoCompleteMinPrefix: Int = 1
+
   private var completionPopup: CompletionPopup? = null
+
+  /**
+   * Set when the user dismissed the popup with Escape, so the next keystrokes of the same word do
+   * not reopen it. Cleared by a non-identifier character (the word ended) or by `Ctrl+Space`.
+   */
+  private var completionDismissed = false
+
+  /** Number of candidates currently listed, or 0 when the popup is closed. */
+  val completionCount: Int get() = completionPopup?.items?.size ?: 0
+
+  /** Index of the highlighted candidate, or -1 when the popup is closed. */
+  val completionSelectedIndex: Int get() = completionPopup?.selected ?: -1
 
   init {
     // On Android arc's TextField opens a small "text input" popup (its `addInputDialog`) instead of
@@ -177,21 +197,37 @@ open class PCodeArea @JvmOverloads constructor(
     addCaptureListener(object : InputListener() {
       override fun keyDown(event: InputEvent, keycode: KeyCode): Boolean {
         if (!hasKeyboardFocus()) return false
-        if (Core.input.ctrl() && keycode == KeyCode.space) return showCompletion()
-        if (keycode == KeyCode.escape && completionPopup != null) {
-          hideCompletion()
-          return true
+        if (Core.input.ctrl() && keycode == KeyCode.space) {
+          // An explicit request always re-enables the popup.
+          completionDismissed = false
+          return consume(event, showCompletion())
+        }
+
+        if (completionPopup != null) {
+          if (handleCompletionNavigation(keycode)) {
+            // `stop`, not just a `true` return: otherwise TextField/TextArea still move the caret.
+            consume(event)
+            return true
+          }
+          // Any other movement invalidates the anchor, so the list would lie.
+          if (keycode in completionCancelKeys) hideCompletion()
         }
         return false
       }
 
       override fun keyTyped(event: InputEvent, character: Char): Boolean {
         if (!hasKeyboardFocus()) return false
+        // Accept before the branch below, so Enter/Tab never reach the text while the list is up.
         if (character == '\b' || character == '\u007f') hideCompletion()
+        else if (completionPopup != null && acceptCompletionCharacter(character)) {
+          consume(event)
+          return true
+        }
 
         return when {
           character == TAB -> {
             insertIndent()
+            consume(event)
             true
           }
           character == '\n' || character == '\r' -> {
@@ -200,17 +236,39 @@ open class PCodeArea @JvmOverloads constructor(
             false
           }
           else -> {
+            // Any character that cannot continue an identifier ends the completion word, so the
+            // list is closed now — before pairing or the text insertion shifts the caret.
+            if (!CodeCompletionContext.isWordChar(character)) {
+              hideCompletion()
+              completionDismissed = false
+            }
             // A closer typed on an indented blank line drops one level first; the character itself
             // is then inserted normally (returning false lets TextArea do it).
             dedentForCloser(character)
-            handlePairing(character)
+            if (handlePairing(character)) {
+              consume(event)
+              return true
+            }
+            // Refresh against the text that includes the character just typed; the edit itself
+            // already closed the list, so this runs after the insertion lands.
+            if (shouldAutoComplete(character)) Core.app.post { afterCharacterTyped(character) }
+            false
           }
         }
+      }
+
+      /** Marks the event consumed so TextArea's own listener does not also act on it. */
+      private fun consume(event: InputEvent, consumed: Boolean = true): Boolean {
+        if (consumed) event.stop()
+        return consumed
       }
 
       // Capture phase again: the scrollbar sits over the text, so it must win before TextArea
       // turns the touch into a caret move.
       override fun touchDown(event: InputEvent, x: Float, y: Float, pointer: Int, button: KeyCode): Boolean {
+        // Clicking anywhere in the editor means "I am done with the list": accepting a row is the
+        // popup's own click handler, which never reaches this listener.
+        if (completionPopup != null) hideCompletion()
         if (pointer != 0 || button != KeyCode.mouseLeft) return false
         return scrollBarTouchDown(x, y)
       }
@@ -231,6 +289,21 @@ open class PCodeArea @JvmOverloads constructor(
       invalidateHighlight()
       invalidateLayout()
     }
+
+    // A popup anchored to the caret is meaningless once the editor loses focus or leaves the
+    // scene (its dialog closed, a tab switched, …).
+    addListener(
+      object : FocusListener() {
+        override fun keyboardFocusChanged(event: FocusEvent, element: Element, focused: Boolean) {
+          if (!focused) hideCompletion()
+        }
+      }
+    )
+  }
+
+  override fun setScene(stage: Scene?) {
+    super.setScene(stage)
+    if (stage == null) hideCompletion()
   }
 
   /**
@@ -336,6 +409,27 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   /**
+   * Rewrites the buffer through [CodeLanguage.formatter], keeping the caret near its old offset.
+   *
+   * Returns `false` when the language has no formatter or it refuses the source (a syntax error
+   * for languages that validate first); the buffer is left untouched in both cases.
+   */
+  fun format(config: FormatterConfig = FormatterConfig(indentUnit = language.indentUnit)): Boolean {
+    val formatter = language.formatter ?: return false
+    val source = text
+    val formatted =
+      try {
+        formatter.format(source, config)
+      } catch (_: Exception) {
+        return false
+      }
+    if (formatted == source) return true
+
+    replaceText(formatted, cursor.coerceIn(0, formatted.length))
+    return true
+  }
+
+  /**
    * Feeds one printable [character] through the same path as a physical key press.
    *
    * Used by on-screen keyboards (mobile users have no hardware keys for brackets or Tab), so the
@@ -354,6 +448,10 @@ open class PCodeArea @JvmOverloads constructor(
       }
     }
     revealCaret()
+
+    // On-screen keyboards reach neither the capture listener nor `Ctrl+Space`, so the same
+    // post-character policy is applied here.
+    afterCharacterTyped(character)
   }
 
   /**
@@ -363,6 +461,9 @@ open class PCodeArea @JvmOverloads constructor(
    * can map a button grid straight onto this.
    */
   fun pressKey(keycode: KeyCode) {
+    // While the popup is open, the same keys navigate it instead of the caret.
+    if (completionPopup != null && handleCompletionNavigation(keycode)) return
+
     when (keycode) {
       KeyCode.left -> moveCursorHorizontal(false)
       KeyCode.right -> moveCursorHorizontal(true)
@@ -558,19 +659,116 @@ open class PCodeArea @JvmOverloads constructor(
   // Completion
   // -----------------------------------------------------------------------------------
 
-  private fun showCompletion(): Boolean {
+  /**
+   * Opens the completion popup for the caret, e.g. for `Ctrl+Space` or an on-screen button.
+   *
+   * @return true when candidates were offered; false when the language has no completer or
+   *   nothing matched.
+   */
+  fun showCompletion(): Boolean {
     val completer = language.completer ?: return false
-    val candidates = completer.complete(text, getCursorPosition())
+    val context = CodeCompletionContext.of(text, getCursorPosition())
+    val candidates = completer.complete(context)
     if (candidates.isEmpty()) return false
 
     hideCompletion()
-    completionPopup = CompletionPopup(candidates) { applyCompletion(it) }.also { it.show(this) }
+    val popup = CompletionPopup(this, candidates) { applyCompletion(it) }
+    if (!popup.show()) return false
+    completionPopup = popup
     return true
+  }
+
+  /** Re-runs completion after an edit, keeping the popup open only while it still has candidates. */
+  private fun refreshCompletion() {
+    if (completionDismissed) return
+    if (language.completer == null || scene == null) return
+    showCompletion()
   }
 
   private fun hideCompletion() {
     completionPopup?.hide()
     completionPopup = null
+  }
+
+  /** Dismisses the popup and suppresses automatic reopening until the current word ends. */
+  private fun dismissCompletion() {
+    hideCompletion()
+    completionDismissed = true
+  }
+
+  /**
+   * Whether the character just typed should (re)open the popup.
+   *
+   * `.`/`@` always refresh, because they start a member/symbol name; otherwise the identifier run
+   * at the caret must reach [autoCompleteMinPrefix]. Whitespace and punctuation close the list.
+   *
+   * @param inserted true when the character has already landed in [text] (the on-screen-keyboard
+   *   path); the hardware path asks before insertion, so it counts the character itself.
+   */
+  private fun shouldAutoComplete(character: Char, inserted: Boolean = false): Boolean {
+    if (!autoComplete) return false
+    if (character.isWhitespace()) return false
+    if (character == '.' || character == '@') return true
+    if (!CodeCompletionContext.isWordChar(character)) return false
+    val typed = CodeCompletionContext.of(text, getCursorPosition()).prefix.length + if (inserted) 0 else 1
+    return typed >= autoCompleteMinPrefix
+  }
+
+  /**
+   * Applies the post-character completion policy shared by the hardware and on-screen paths.
+   *
+   * Called *after* the character was inserted: a word character refreshes the list, anything else
+   * closes it and re-arms auto-open (Escape's suppression only lasts for the current word).
+   */
+  private fun afterCharacterTyped(character: Char) {
+    if (shouldAutoComplete(character, inserted = true)) {
+      refreshCompletion()
+    } else if (character.isWhitespace() || !CodeCompletionContext.isWordChar(character)) {
+      hideCompletion()
+      completionDismissed = false
+    }
+  }
+
+  /** @return true when [character] accepted a candidate and must not reach the text field. */
+  private fun acceptCompletionCharacter(character: Char): Boolean {
+    if (character != '\n' && character != '\r' && character != TAB) return false
+    return acceptSelectedCompletion()
+  }
+
+  /** @return true when [keycode] was consumed by the open popup. */
+  private fun handleCompletionNavigation(keycode: KeyCode): Boolean {
+    val popup = completionPopup ?: return false
+    return when (keycode) {
+      KeyCode.escape -> {
+        dismissCompletion()
+        true
+      }
+      KeyCode.up -> {
+        popup.move(-1)
+        true
+      }
+      KeyCode.down -> {
+        popup.move(1)
+        true
+      }
+      KeyCode.pageUp -> {
+        popup.move(-COMPLETION_PAGE)
+        true
+      }
+      KeyCode.pageDown -> {
+        popup.move(COMPLETION_PAGE)
+        true
+      }
+      else -> false
+    }
+  }
+
+  /** Accepts the highlighted candidate (or the first one); @return false when none was listed. */
+  private fun acceptSelectedCompletion(): Boolean {
+    val popup = completionPopup ?: return false
+    val picked = popup.selectedItem() ?: return false
+    applyCompletion(picked)
+    return true
   }
 
   private fun applyCompletion(completion: CodeCompletion) {
@@ -579,7 +777,8 @@ open class PCodeArea @JvmOverloads constructor(
     val end = completion.replaceEnd.coerceIn(start, text.length)
     val newText = text.substring(0, start) + completion.text + text.substring(end)
     setText(newText)
-    setCursorPosition(start + completion.text.length)
+    setCursorPosition((start + completion.caretOffset).coerceIn(start, start + completion.text.length))
+    revealCaret()
   }
 
   // -----------------------------------------------------------------------------------
@@ -1094,62 +1293,187 @@ open class PCodeArea @JvmOverloads constructor(
   // Defaults
   // -----------------------------------------------------------------------------------
 
-  /** Overlay list of completion candidates: click to accept, Escape to dismiss. */
+  /**
+   * Overlay list of completion candidates, shaped like an editor's autocomplete popup.
+   *
+   * Rows show a coloured kind badge, the label and a dim detail column; the highlighted row has a
+   * full-width background. The widget is a [ScrollPane] around a [Table], anchored above or below
+   * the caret depending on the space left in the scene, and never wider than the scene.
+   *
+   * It is a separate actor in the scene rather than a child of the editor, so it is not clipped by
+   * the editor's scroll region and can hang over its edge. The editor keeps keyboard focus the
+   * whole time: navigation and acceptance are handled in [PCodeArea]'s capture listener, so the
+   * popup itself is only a view.
+   */
   private class CompletionPopup(
-    private val candidates: List<CodeCompletion>,
+    private val owner: PCodeArea,
+    val items: List<CodeCompletion>,
     private val onPick: (CodeCompletion) -> Unit,
   ) {
-    private var table: Table? = null
-    private var keyListener: InputListener? = null
+    /** Index into [items] of the highlighted candidate. */
+    var selected: Int = items.indexOfFirst { it.preselect }.let { if (it < 0) 0 else it }
+      private set
 
-    fun show(area: PCodeArea) {
-      val stage = area.scene ?: return
+    private var root: Table? = null
+    private val rowTables = ArrayList<Table>(items.size)
+    private var rows: Table? = null
+    private var pane: ScrollPane? = null
+    private var stage: Scene? = null
 
-      val list = Table(Styles.black6).apply {
-        margin(4f)
-        candidates.take(MAX_VISIBLE).forEach { candidate ->
-          val label = if (candidate.detail.isEmpty()) candidate.text else "${candidate.text}  ${candidate.detail}"
-          button(label, Styles.cleart) { onPick(candidate) }
-            .left()
-            .growX()
-            .height(Scl.scl(30f))
-          row()
+    fun show(): Boolean {
+      val scene = owner.scene ?: return false
+      stage = scene
+
+      val list = Table()
+      rows = list
+      for (index in items.indices) rowTables += addRow(list, index, items[index])
+
+      val scroll =
+        ScrollPane(list, Styles.noBarPane).apply {
+          setScrollingDisabled(true, false)
+          setFadeScrollBars(false)
+          setOverscroll(false, false)
+          setClip(true)
         }
-      }
+      pane = scroll
 
-      val caret = area.localToStageCoordinates(Tmp.v1.set(area.cursorX, area.height - area.cursorY))
-      list.pack()
-      list.setPosition(caret.x, caret.y - list.height)
+      val popup =
+        Table(Styles.black8).apply {
+          // `enabled`, not `childrenOnly`: a click on the popup's padding must not fall through
+          // to the editor behind it and move the caret.
+          touchable = Touchable.enabled
+          // Table.margin and Cell.height already apply the scale factor.
+          margin(3f)
+          // A fixed row-area height makes the pane scroll once more than MAX_ROWS are offered.
+          add(scroll).growX().height(visibleRows() * ROW_HEIGHT_DP)
+        }
+      root = popup
 
-      keyListener = object : InputListener() {
-        override fun keyDown(event: InputEvent, keycode: KeyCode): Boolean =
-          when (keycode) {
-            KeyCode.escape -> {
-              hide()
-              true
-            }
-            KeyCode.down, KeyCode.up -> true
-            else -> false
-          }
-      }
-      area.addCaptureListener(keyListener)
-      stage.add(list)
-      table = list
+      popup.pack()
+      scene.add(popup)
+      position()
+      applySelectionBackground()
+      scrollToSelected()
+      return true
     }
+
+    /** Moves the highlight by [delta] rows (wrapping) and keeps it visible. */
+    fun move(delta: Int) {
+      if (items.isEmpty()) return
+      val previous = selected
+      selected = Math.floorMod(selected + delta, items.size)
+      rowTables.getOrNull(previous)?.background(null)
+      applySelectionBackground()
+      scrollToSelected()
+    }
+
+    /** The highlighted candidate, or `null` when the popup holds nothing. */
+    fun selectedItem(): CodeCompletion? = items.getOrNull(selected)
 
     fun hide() {
-      table?.remove()
-      table = null
+      // The editor keeps keyboard focus; the popup is only a sibling in the scene.
+      root?.remove()
+      root = null
+      rows = null
+      pane = null
+      stage = null
+      rowTables.clear()
     }
 
+    private fun addRow(list: Table, index: Int, item: CodeCompletion): Table {
+      val row =
+        Table().apply {
+          touchable = Touchable.enabled
+          // Clicking a row accepts it without moving keyboard focus off the editor.
+          clicked { onPick(item) }
+        }
+
+      row.add(item.kind.badge.toString()).color(kindColor(item.kind)).padLeft(7f).padRight(7f)
+      row.add(item.label).left().growX().padRight(14f)
+      if (item.detail.isNotEmpty()) {
+        row.add(item.detail).color(Color.lightGray).right().padRight(7f)
+      }
+
+      list.add(row).growX().height(ROW_HEIGHT_DP).row()
+      return row
+    }
+
+    /** Paints the highlighted row only, leaving the others transparent. */
+    private fun applySelectionBackground() {
+      rowTables.getOrNull(selected)?.background(Styles.flatDown)
+    }
+
+    private fun visibleRows(): Int = items.size.coerceAtMost(MAX_ROWS)
+
+    private fun scrollToSelected() {
+      val scroll = pane ?: return
+      val list = rows ?: return
+      // Lay the pane (and therefore the list) out first, so the list has a real height.
+      scroll.validate()
+      list.validate()
+      // Widget-local y grows upward from the list's bottom, so the selected row's box starts at
+      // `(count - 1 - selected) * ROW_HEIGHT`. Non-centred scrolling only moves when the row is
+      // actually out of view, which keeps the list steady while browsing.
+      val bottom = (items.size - 1 - selected) * ROW_HEIGHT
+      scroll.scrollTo(0f, bottom, 1f, ROW_HEIGHT, false, false)
+    }
+
+    /** Anchors the popup under the caret, flipping above it when there is no room below. */
+    private fun position() {
+      val popup = root ?: return
+      val scene = stage ?: return
+      val caret = owner.localToStageCoordinates(Tmp.v1.set(owner.cursorX, owner.height - owner.cursorY))
+      val maxWidth = (scene.width - Scl.scl(8f)).coerceAtLeast(Scl.scl(120f))
+      val width = popup.width.coerceAtLeast(Scl.scl(160f)).coerceAtMost(maxWidth)
+      if (popup.width != width) {
+        popup.setWidth(width)
+        popup.validate()
+      }
+
+      val x = caret.x.coerceIn(Scl.scl(4f), (scene.width - width - Scl.scl(4f)).coerceAtLeast(Scl.scl(4f)))
+      val below = caret.y - popup.height
+      val y = if (below >= 0f) below else caret.y + owner.renderer.lineHeight
+      popup.setPosition(x, y)
+    }
+
+    private fun kindColor(kind: CodeCompletionKind): Color =
+      when (kind) {
+        CodeCompletionKind.FUNCTION -> Color.valueOf("7aa2f7ff")
+        CodeCompletionKind.VARIABLE -> Color.valueOf("a9b1d6ff")
+        CodeCompletionKind.FIELD -> Color.valueOf("7dcfffff")
+        CodeCompletionKind.CLASS -> Color.valueOf("ff9e64ff")
+        CodeCompletionKind.KEYWORD -> Color.valueOf("bb9af7ff")
+        CodeCompletionKind.MODULE -> Color.valueOf("9ece6aff")
+        CodeCompletionKind.SNIPPET -> Color.valueOf("ffd37fff")
+        CodeCompletionKind.TEXT -> Color.white
+      }
+
     private companion object {
-      const val MAX_VISIBLE = 8
+      /** Rows drawn at most before the list scrolls. */
+      const val MAX_ROWS = 10
+
+      /** Height of one row in unscaled units; `Cell.height` applies the scale factor. */
+      const val ROW_HEIGHT_DP = 24f
+
+      /** Height of one row in screen units, for scroll math. */
+      val ROW_HEIGHT: Float = Scl.scl(ROW_HEIGHT_DP)
     }
   }
 
   companion object {
     /** Horizontal padding inside the line-number gutter, and between gutter and code. */
     private const val GUTTER_PADDING = 8f
+
+    /**
+     * Keys that move the caret, so an open completion list no longer matches the text at the
+     * caret and has to be dismissed. `Up`/`Down`/`PageUp`/`PageDown` are absent: they navigate
+     * the list instead (see [handleCompletionNavigation]).
+     */
+    private val completionCancelKeys: Set<KeyCode> =
+      setOf(KeyCode.left, KeyCode.right, KeyCode.home, KeyCode.end)
+
+    /** Rows moved by `PageUp`/`PageDown` while the completion popup is open. */
+    private const val COMPLETION_PAGE = 6
 
     /**
      * Per-character packed bracket colors, or `null` when [colors] is empty.

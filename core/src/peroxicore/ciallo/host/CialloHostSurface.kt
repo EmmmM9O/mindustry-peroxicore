@@ -1,0 +1,67 @@
+package peroxicore.ciallo.host
+
+/**
+ * Host-visible description of everything a [CialloHostBinder] registered, for completion and
+ * documentation.
+ *
+ * The binder publishes functions into a scope that only scripts see, and member tables travel with
+ * wrapped values, so neither is enumerable from [CialloEnvironment] alone. Hosts that want the
+ * editor to complete their surface install a snapshot here:
+ *
+ * ```kotlin
+ * binder.install()
+ * environment.hostSurface = binder.surface()
+ * ```
+ *
+ * Keys are the same names scripts use: free-function names, receiver type aliases and action
+ * names. The surface is a plain value snapshot; call [peroxicore.ciallo.host.CialloHostBinder.surface]
+ * again after adding more bindings.
+ */
+class CialloHostSurface @JvmOverloads constructor(
+  /** Free function name to its overload parameter lists. */
+  val functions: Map<String, List<List<CialloHostParam>>> = emptyMap(),
+  /** Receiver type alias (`Point`) to member name to overload parameter lists. */
+  val members: Map<String, Map<String, List<List<CialloHostParam>>>> = emptyMap(),
+  /** Deferred action name to the modifier names its overloads accept (`build` -> `config`, ...). */
+  val actions: Map<String, Set<String>> = emptyMap(),  /** Receiver type alias to the host class it wraps, so a value can be matched to [members]. */
+  val aliases: Map<String, Class<*>> = emptyMap(),
+) {
+  /** Rendered signatures for a host free function, e.g. `at(x, y)`. */
+  fun functionSignatures(name: String): List<String> = render(functions[name].orEmpty())
+
+  /** Rendered signatures for a member of [typeName], e.g. `setBlock(block)`. */
+  fun memberSignatures(typeName: String, name: String): List<String> =
+    render(members[typeName]?.get(name).orEmpty())
+
+  /** Every member name [typeName] exposes, across all tables the host registered. */
+  fun memberNames(typeName: String): Collection<String> = members[typeName]?.keys.orEmpty()
+
+  /** The [CialloHostParam]s of one overload, for tooltips. */
+  fun functionParams(name: String): List<List<CialloHostParam>> = functions[name].orEmpty()
+
+  /**
+   * This surface plus [other], later entries winning per name.
+   *
+   * Hosts that register several independent surfaces (one per Ponder scene, say) merge them into
+   * [peroxicore.ciallo.CialloEnvironment.hostSurface] so no binding disappears.
+   */
+  fun mergedWith(other: CialloHostSurface): CialloHostSurface =
+    CialloHostSurface(
+      functions = functions + other.functions,
+      members =
+        (members.keys + other.members.keys).associateWith { typeName ->
+          members[typeName].orEmpty() + other.members[typeName].orEmpty()
+        },
+      actions = actions + other.actions,
+      aliases = aliases + other.aliases,
+    )
+
+  private fun render(overloads: List<List<CialloHostParam>>): List<String> =
+    overloads.map { params ->
+      params.joinToString(", ", "(", ")") { param -> param.name + ": " + param.describe() }
+    }
+
+  companion object {
+    val EMPTY: CialloHostSurface = CialloHostSurface()
+  }
+}

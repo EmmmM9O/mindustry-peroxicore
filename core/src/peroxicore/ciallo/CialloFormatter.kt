@@ -2,6 +2,7 @@ package peroxicore.ciallo
 
 import org.antlr.v4.kotlinruntime.*
 import peroxicore.parsers.*
+import peroxicore.ui.*
 
 /**
  * Pretty-printer for Ciallo source.
@@ -16,11 +17,16 @@ import peroxicore.parsers.*
  * Comments are kept (the grammar puts them on the hidden token channel), and
  * the formatter is idempotent.
  */
-object CialloFormatter {
-  fun format(source: String, indentUnit: String = "  "): String {
-    validate(source)
-    val tokens = lex(source)
-    val writer = FormatWriter(indentUnit)
+object CialloFormatter : CodeFormatter {
+  /** Formats with [indentUnit] and the default layout for everything else. */
+  fun format(source: String, indentUnit: String = "  "): String =
+    format(source, FormatterConfig(indentUnit = indentUnit))
+
+  override fun format(code: String, config: FormatterConfig): String {
+    val indentUnit = config.indentUnit
+    validate(code)
+    val tokens = lex(code)
+    val writer = CodeFormatWriter(config)
 
     var parenDepth = 0
     var bracketDepth = 0
@@ -34,7 +40,7 @@ object CialloFormatter {
       when (token.type) {
         CialloLexer.Tokens.NEWLINE -> {
           if (parenDepth == 0 && bracketDepth == 0) {
-            pendingNewlines = minOf(2, pendingNewlines + countNewlines(token.text))
+            pendingNewlines = minOf(config.maxBlankLines + 1, pendingNewlines + countNewlines(token.text))
           }
           index++
           continue
@@ -190,7 +196,7 @@ object CialloFormatter {
     return -1
   }
 
-  private fun writeBlockComment(writer: FormatWriter, text: String) {
+  private fun writeBlockComment(writer: CodeFormatWriter, text: String) {
     val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
     val lines = normalized.split('\n')
     val minIndent =
@@ -216,8 +222,8 @@ object CialloFormatter {
     }
   }
 
-  private fun flushNewlines(writer: FormatWriter, count: Int) {
-    if (count > 0) writer.newline(blank = count > 1)
+  private fun flushNewlines(writer: CodeFormatWriter, count: Int) {
+    if (count > 0) writer.newline(minOf(count, writer.maxBlankLines + 1))
   }
 
   private fun validate(source: String) {
@@ -243,60 +249,5 @@ object CialloFormatter {
       token = lexer.nextToken()
     }
     return tokens
-  }
-}
-
-private class FormatWriter(private val indentUnit: String) {
-  private val builder = StringBuilder()
-  private var indent = 0
-  private var atLineStart = true
-  private var trailingNewlines = 0
-
-  fun indentMore() {
-    indent++
-  }
-
-  fun indentLess() {
-    if (indent > 0) indent--
-  }
-
-  fun newline(blank: Boolean = false) {
-    val target = if (blank) 2 else 1
-    while (trailingNewlines < target) {
-      builder.append('\n')
-      trailingNewlines++
-    }
-    atLineStart = true
-  }
-
-  fun write(text: String, spaceBefore: Boolean = false) {
-    if (text.isEmpty()) return
-
-    if (atLineStart) {
-      repeat(indent) { builder.append(indentUnit) }
-      atLineStart = false
-      trailingNewlines = 0
-    } else if (spaceBefore) {
-      builder.append(' ')
-    }
-
-    builder.append(text)
-    refreshLineState()
-  }
-
-  private fun refreshLineState() {
-    var count = 0
-    var index = builder.length - 1
-    while (index >= 0 && builder[index] == '\n') {
-      count++
-      index--
-    }
-    trailingNewlines = count
-    atLineStart = count > 0
-  }
-
-  fun finish(): String {
-    val result = builder.toString().trimEnd().trimStart('\n')
-    return if (result.isEmpty()) "" else result + "\n"
   }
 }

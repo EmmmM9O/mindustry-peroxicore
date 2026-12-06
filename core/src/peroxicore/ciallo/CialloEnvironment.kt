@@ -80,6 +80,37 @@ class CialloEnvironment(
   /** The operator, free-function and resolution components of this environment. */
   val operations: CialloOperations = CialloOperations.standard()
 
+  /**
+   * Snapshot of the host's bindings, for editor completion.
+   *
+   * Generated bindings publish through [peroxicore.ciallo.host.CialloHostBinder], which writes into
+   * a scope only scripts see. Assign `binder.surface()` here so the completer can offer those
+   * names with their signatures.
+   */
+  var hostSurface: peroxicore.ciallo.host.CialloHostSurface =
+    peroxicore.ciallo.host.CialloHostSurface.EMPTY
+
+  /** Extra names a host wants completed even though no value or binding describes them. */
+  val completionWords: MutableSet<String> = linkedSetOf()
+
+  /**
+   * Extra names with a description, offered as functions.
+   *
+   * Useful for host functions that live in a block scope (`frame`, `world`, ...): the editor can
+   * list them with a hint, but nothing in the environment can enumerate them.
+   */
+  val completionHints: MutableMap<String, String> = linkedMapOf()
+
+  /**
+   * Publishes a binder's surface, merging with whatever was registered before.
+   *
+   * Hosts that install several binders into one environment (one per script family, or one per
+   * Ponder scene) call this instead of assigning [hostSurface], so no earlier binding disappears.
+   */
+  fun publishHostSurface(surface: peroxicore.ciallo.host.CialloHostSurface) {
+    hostSurface = hostSurface.mergedWith(surface)
+  }
+
   /** Host value families, consulted by [wrapHost]; the most specific registered type wins. */
   val values: MutableMap<Class<*>, (Any) -> CialloValue?> = linkedMapOf()
 

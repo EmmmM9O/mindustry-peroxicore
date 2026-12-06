@@ -9,6 +9,14 @@ interface CialloScopeBacking {
   fun contains(name: String): Boolean
 
   fun set(name: String, value: CialloValue): Boolean
+
+  /**
+   * Names this backing can answer, for completion.
+   *
+   * Backings that cannot enumerate (a reflected JVM object, for example) return an empty list;
+   * completion then simply has nothing extra to offer.
+   */
+  fun names(): Collection<String> = emptyList()
 }
 
 /** Exposes the fields of a Ciallo object as the variables of a scope. */
@@ -22,9 +30,16 @@ class CialloObjScopeBacking(private val obj: CialloObj) : CialloScopeBacking {
     obj.fields[name] = value
     return true
   }
+
+  override fun names(): Collection<String> = obj.fields.keys
 }
 
-/** Exposes the fields of a host JVM object as the variables of a scope. */
+/**
+ * Exposes the fields of a host JVM object as the variables of a scope.
+ *
+ * The backing is not enumerable: its names are whatever reflection finds, so completion omits them
+ * rather than guessing.
+ */
 class CialloJavaScopeBacking(
   private val target: Any,
   private val sandbox: CialloSandbox,
@@ -136,6 +151,14 @@ class CialloScope private constructor(
     throw CialloRuntimeException("cannot set undefined variable '$name'")
   }
 
+  fun validateAll(values: Map<String, CialloValue>) {
+    values.forEach { (name, _) ->
+      if (containsLocal(name)) {
+        throw CialloRuntimeException("binding '$name' is already defined in this scope")
+      }
+    }
+  }
+
   fun defineAll(values: Map<String, CialloValue>) {
     values.forEach { (name, value) ->
       if (containsLocal(name)) {
@@ -146,4 +169,24 @@ class CialloScope private constructor(
   }
 
   fun localValues(): Map<String, CialloValue> = values
+
+  /** Every name readable from this scope outwards, nearest definition winning. For completion. */
+  fun visibleNames(): Set<String> {
+    val names = LinkedHashSet<String>()
+    var scope: CialloScope? = this
+    while (scope != null) {
+      names += scope.values.keys
+      scope.backing?.let { names += it.names() }
+      scope = scope.parent
+    }
+    return names
+  }
+
+  /** Names defined directly here, including the backing's enumerable names. */
+  fun localNames(): Set<String> {
+    val names = LinkedHashSet<String>()
+    names += values.keys
+    backing?.let { names += it.names() }
+    return names
+  }
 }

@@ -51,6 +51,8 @@ class CialloNativesBacking(
     natives.fields[name] = value
     return true
   }
+
+  override fun names(): Collection<String> = natives.fields.keys
 }
 
 /**

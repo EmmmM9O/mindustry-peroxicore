@@ -5,9 +5,11 @@ import peroxicore.ui.*
 /**
  * A [CodeLanguage] for Ciallo, wired to a live [CialloEnvironment].
  *
- * Highlighting is [CialloCodeHighlighter]; completion reuses the console's [CialloCompleter], so
- * the editor offers exactly the names the interpreter will resolve (natives, free functions,
- * mounted globals, `@symbols` and members). Completion is opt-in because it needs a scope.
+ * Highlighting is [CialloCodeHighlighter]; completion is [CialloEditorCompleter], which offers the
+ * names the interpreter will resolve (natives, free functions, mounted globals, `@symbols` and
+ * members) plus whatever the host advertises through
+ * [CialloEnvironment.hostSurface] / [CialloEnvironment.completionWords]. Completion is opt-in
+ * because it needs a scope.
  */
 object CialloCodeLanguage {
 
@@ -19,19 +21,26 @@ object CialloCodeLanguage {
     environment: CialloEnvironment,
     scope: CialloScope = environment.globalScope,
   ): CodeLanguage {
-    val completer = CialloCompleter(environment, scope)
     return CodeLanguage(
       name = "ciallo",
       highlighter = CialloCodeHighlighter,
-      completer = CodeCompleter { text, cursor ->
-        val start = CialloCompletionPrefix.start(text, cursor)
-        val prefix = text.substring(start, cursor)
-        if (prefix.isEmpty()) return@CodeCompleter emptyList()
-        completer.candidatesFor(prefix).map { CodeCompletion(it, start, cursor) }
-      },
+      completer = CialloEditorCompleter(environment, scope),
       indentation = CodeIndentation.BRACES,
+      formatter = CialloFormatter,
     )
   }
+
+  /**
+   * Completion only, for a language whose highlighter/formatter the caller already picked.
+   *
+   * `CodeLanguage.CIALLO.withCompleter(CialloCodeLanguage.completer(environment))` keeps the plain
+   * preset in sync with any future highlighting change while still completing against a live
+   * environment.
+   */
+  fun completer(
+    environment: CialloEnvironment,
+    scope: CialloScope = environment.globalScope,
+  ): CodeCompleter = CialloEditorCompleter(environment, scope)
 }
 
 /**

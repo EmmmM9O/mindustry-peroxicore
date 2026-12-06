@@ -209,6 +209,9 @@ class CialloHostFunctions(
 
   fun isPending(index: Int): Boolean = index in pending
 
+  /** True when at least one overload is a deferred action. */
+  val hasPending: Boolean get() = pending.isNotEmpty()
+
   /**
    * Picks the overload for [args].
    *
@@ -551,6 +554,43 @@ class CialloHostBinder(
         }
       }
     }
+  }
+
+  /**
+   * A snapshot of everything [install] publishes, for editor completion.
+   *
+   * Hosts assign it to [peroxicore.ciallo.CialloEnvironment.hostSurface]; the surface is not
+   * updated afterwards, so take a new snapshot when bindings change.
+   */
+  fun surface(): CialloHostSurface {
+    val functions = linkedMapOf<String, List<List<CialloHostParam>>>()
+    val actions = linkedMapOf<String, Set<String>>()
+    this.functions.forEach { (name, group) ->
+      if (name in skipped) return@forEach
+      functions[name] = (0 until group.size).map { group.params(it) }
+      // `action()` marks the *free* group pending and the member group is a separate instance, so
+      // a deferred action's modifiers are discovered here, from the free function.
+      if (group.hasPending) actions[name] = group.paramNames()
+    }
+
+    val members = linkedMapOf<String, MutableMap<String, List<List<CialloHostParam>>>>()
+    this.members.forEach { (type, groups) ->
+      val typeName = aliasName(type)
+      val table = members.getOrPut(typeName) { linkedMapOf() }
+      groups.forEach { (name, group) ->
+        if (name in skipped) return@forEach
+        table[name] = (0 until group.size).map { group.params(it) }
+        // A member-only pending group (a host that built the action by hand) still counts.
+        if (group.hasPending) actions[name] = group.paramNames()
+      }
+    }
+
+    return CialloHostSurface(
+      functions = functions,
+      members = members,
+      actions = actions,
+      aliases = aliases.entries.associate { (type, name) -> name to type },
+    )
   }
 }
 

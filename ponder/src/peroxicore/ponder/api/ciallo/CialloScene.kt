@@ -57,6 +57,13 @@ class CialloSceneScope(
   fun prepare() {
     WorldPonderActionScopeCiallo.bind(api, binder)
     registerTimelineFunctions()
+    // Publish the scene's surface so an editor completing against this environment offers
+    // `build`/`at`/`frame`/`world` with signatures, even though the binder wrote into a block
+    // scope that the environment's global scope cannot enumerate. Several scenes share one
+    // environment, so surfaces merge instead of replacing one another.
+    environment.publishHostSurface(binder.surface())
+    environment.completionWords += timelineNames
+    environment.completionHints.putAll(timelineHints)
     binder.recorder = CialloActionRecorder { step -> steps += step }
   }
 
@@ -126,6 +133,22 @@ class CialloSceneScope(
       CialloNil.INSTANCE
     }
   }
+
+  /** Names of the timeline functions [registerTimelineFunctions] installs. */
+  private val timelineNames: Set<String>
+    get() = timelineHints.keys
+
+  /** Signatures shown by the editor for the timeline functions. */
+  private val timelineHints: Map<String, String>
+    get() =
+      linkedMapOf(
+        "tag" to "tag(name: String)",
+        "loop" to "loop(enabled: Bool)",
+        "speed" to "speed(rate: Float|Time)",
+        "duration" to "duration(length: Float|Time)",
+        "world" to "world(width: Int, height: Int) { ... }",
+        "frame" to "frame(time: Float|Time) { ... }",
+      )
 
   /** Builds the Ponder scene. */
   fun build(): UnlockableContentPonder =

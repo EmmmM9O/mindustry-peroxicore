@@ -12,7 +12,6 @@ import arc.util.*
 import mindustry.*
 import mindustry.gen.*
 import mindustry.ui.*
-import peroxicore.ciallo.*
 
 class DebugTools : FloatingTable() {
   var visibleC = false
@@ -25,7 +24,7 @@ class DebugTools : FloatingTable() {
   val defSize = 48f
 
   /** 调试用代码编辑器，按钮控制它显示的弹窗。 */
-  val codeArea = PCodeArea("", language = CodeLanguage.CIALLO)
+  val codeArea = PCodeArea("", language = CodeLanguage.JAVASCRIPT)
 
   /** 承载 [codeArea] 的弹窗；首次打开时才创建。 */
   private val codeDialog: PMobileDialog by lazy { buildCodeDialog() }
@@ -107,22 +106,27 @@ class DebugTools : FloatingTable() {
         setSize(Scl.scl(620f), Scl.scl(460f))
         cont.clearChildren()
 
-        // Toolbar above the editor; a compact strip so it eats little of the code area.
+        // Toolbar above the editor: flat, square icon buttons (Styles.flati), left aligned so the
+        // strip reads as one row of actions instead of stretched-out cells.
         cont.table(Styles.black6) { bar ->
-          bar.margin(4f)
-          bar.defaults().height(Scl.scl(34f)).padLeft(2f).padRight(2f)
+          bar.margin(Scl.scl(4f))
+          bar.left()
+          bar.defaults().size(Scl.scl(34f)).padLeft(Scl.scl(2f)).padRight(Scl.scl(2f))
 
           fun tool(icon: Drawable, tip: String, action: () -> Unit) {
-            bar.button(icon, Styles.cleari, action).size(Scl.scl(38f)).tooltip(tip)
+            bar.button(icon, Styles.flati, action).tooltip(tip)
           }
 
-          tool(Icon.copy, "复制") { Core.app.clipboardText = codeArea.text }
-          tool(Icon.paste, "粘贴") {
+          tool(Icon.copySmall, "复制") { Core.app.clipboardText = codeArea.text }
+          tool(Icon.pasteSmall, "粘贴") {
             Core.app.clipboardText?.let { codeArea.insertAtCursor(it) }
           }
-          tool(Icon.save, "导出") { exportCode() }
-          tool(Icon.download, "导入") { importCode() }
+          tool(Icon.saveSmall, "导出") { exportCode() }
+          tool(Icon.downloadSmall, "导入") { importCode() }
           tool(Icon.refreshSmall, "格式化") { formatCode() }
+
+          // Keeps the buttons packed on the left instead of spreading across the bar.
+          bar.add().growX()
         }
         .growX()
         .row()
@@ -154,20 +158,29 @@ class DebugTools : FloatingTable() {
     }
   }
 
-  /** Runs the Ciallo formatter over the buffer. */
+  /** Runs the current language's formatter over the buffer. */
   private fun formatCode() {
-    try {
-      codeArea.replaceText(CialloFormatter.format(codeArea.text, codeArea.language.indentUnit))
-    } catch (e: Throwable) {
-      Vars.ui.showException("格式化失败", e)
+    if (!codeArea.format()) {
+      Vars.ui.showErrorMessage("格式化失败：当前语言不支持格式化或源码有语法错误")
     }
   }
+
+  /** Debug-only Ciallo environment, so the Ciallo completer can be tried in game. */
+  private val cialloEnvironment = peroxicore.ciallo.CialloEnvironment(output = { Log.info("[Ciallo] $it") })
+
+  /** Languages the settings dialog can cycle through, with their display labels. */
+  private val languages: List<Pair<String, () -> CodeLanguage>> =
+    listOf(
+      "JavaScript" to { CodeLanguage.JAVASCRIPT },
+      "Ciallo" to { peroxicore.ciallo.CialloCodeLanguage.of(cialloEnvironment) },
+      "Plain" to { CodeLanguage.PLAIN },
+    )
 
   /** Options for [codeArea]: toggle each editing assist without restarting the game. */
   private fun buildCodeSettingsDialog(): PMobileDialog =
     PMobileDialog("Code Area 设置")
       .apply {
-        setSize(Scl.scl(400f), Scl.scl(340f))
+        setSize(Scl.scl(400f), Scl.scl(380f))
         cont.clearChildren()
         cont.margin(8f)
         cont.defaults().left().growX().padBottom(2f)
@@ -182,9 +195,26 @@ class DebugTools : FloatingTable() {
           cont.row()
         }
 
+        // Language switcher: cycles JavaScript -> Ciallo -> Plain, keeping the buffer.
+        val languageButton =
+          cont.button(codeArea.language.name.ifEmpty { "plain" }, Styles.flatt) {}
+            .left()
+            .padLeft(6f)
+            .growX()
+            .get()
+        languageButton.clicked {
+          val index = languages.indexOfFirst { it.first.equals(codeArea.language.name, true) }
+          val next = languages[(index + 1).mod(languages.size)]
+          codeArea.language = next.second()
+          languageButton.setText(next.first)
+          codeArea.invalidateHighlight()
+        }
+        cont.row()
+
         toggle("自动配对括号", codeArea.autoPair) { codeArea.autoPair = it }
         toggle("自动缩进（回车）", codeArea.autoIndent) { codeArea.autoIndent = it }
         toggle("输入闭合括号时退缩进", codeArea.autoDedent) { codeArea.autoDedent = it }
+        toggle("输入时自动补全", codeArea.autoComplete) { codeArea.autoComplete = it }
         toggle("彩虹括号", codeArea.rainbowBrackets) { codeArea.rainbowBrackets = it }
         toggle("行号", codeArea.lineNumbers) { codeArea.lineNumbers = it }
         toggle("缩进参考线", codeArea.indentGuides) { codeArea.indentGuides = it }
