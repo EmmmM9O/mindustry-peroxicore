@@ -1,5 +1,6 @@
 package peroxicore.ciallo
 
+import peroxicore.ciallo.ops.*
 import peroxicore.ciallo.value.*
 import peroxicore.ui.*
 
@@ -42,11 +43,16 @@ class CialloEditorCompleter @JvmOverloads constructor(
 
   override fun complete(text: String, cursor: Int): List<CodeCompletion> {
     val caret = cursor.coerceIn(0, text.length)
+
+    // A member position is decided by what precedes the caret, not by an identifier run: after
+    // `at(1, 3).` the run is empty, yet the caret is still in a member context.
+    val memberContext = memberReceiver(text, caret)
+    if (memberContext != null) return completeMembers(memberContext, text, caret)
+
     val start = CialloCompletionPrefix.start(text, caret)
     val word = text.substring(start, caret)
     val at = word.startsWith("@")
     val raw = if (at) word.substring(1) else word
-    val lastDot = raw.lastIndexOf('.')
     // At caret 0 there is no preceding character; `lastIndexOf('\n', 0)` of a leading newline would
     // otherwise put the line start *after* the caret and make `substring` throw.
     val lineStart =
@@ -56,7 +62,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
 
     val offers = LinkedHashMap<String, CodeCompletion>()
 
-    // 1. Everything the interpreter can resolve.
+    // Free names: everything the interpreter can resolve.
     for (candidate in candidates.forWord(word)) {
       offers.putIfAbsent(
         candidate.text,
@@ -71,24 +77,227 @@ class CialloEditorCompleter @JvmOverloads constructor(
       )
     }
 
-    if (lastDot >= 0) {
-      // 2. Host members of the receiver, by its wrapper type name, when it is a host value.
-      val receiver = resolveReceiver(raw.substring(0, lastDot))
-      if (receiver is CialloHostValue) {
-        addHostMembers(offers, start, caret, at, raw.substring(0, lastDot + 1), raw.substring(lastDot + 1), receiver)
-      }
-    } else {
-      // 3. Host free functions and the receiver members of the scope's own bindings.
-      addHostFunctions(offers, start, caret, at, raw)
-      addScopeNames(offers, start, caret, at, raw)
-      addCompletionHints(offers, start, caret, at, raw)
-      addHostActionModifiers(offers, linePrefix, start, caret, at, raw)
-      // 4. Snippets, only while typing a bare name.
-      if (!at) addTemplates(offers, start, caret, raw)
-    }
+    // Host free functions and the scope's own bindings.
+    addHostFunctions(offers, start, caret, at, raw)
+    addScopeNames(offers, start, caret, at, raw)
+    addCompletionHints(offers, start, caret, at, raw)
+    addHostActionModifiers(offers, linePrefix, start, caret, at, raw)
+    // Snippets, only while typing a bare name.
+    if (!at) addTemplates(offers, start, caret, raw)
 
     if (offers.isEmpty()) return emptyList()
     return rank(offers.values.toList(), word)
+  }
+
+  /** A member completion request: the receiver text before the dot and the partial member name. */
+  private class MemberContext(
+    /** Receiver expression without the leading `@`, e.g. `at(1, 3)`, `obj`, `Blocks`, `foo.bar`. */
+    val receiver: String,
+    /** Text typed after the last dot (possibly empty). */
+    val member: String,
+    /** Absolute offset where the receiver starts. */
+    val receiverStart: Int,
+    /** Whether the whole expression is an `@` symbol reference. */
+    val at: Boolean,
+    /** Whether the receiver and the member are separated by whitespace instead of a dot. */
+    val spaceSeparated: Boolean = false,
+  )
+
+  /**
+   * Detects a member position at [caret]: a `.` whose right-hand side is still empty or a partial
+   * identifier, with a receiver expression on the left.
+   *
+   * The receiver is scanned backwards over a balanced prefix — `at(1, 3)`, `@Blocks.duo`,
+   * `obj.field` — because the regular [CialloCompletionPrefix] stops at `)`, which would make
+   * `at(1, 3).` look like a free-name position.
+   */
+  private fun memberReceiver(text: String, caret: Int): MemberContext? {
+    // The member name after the separator must be an identifier prefix.
+    var memberStart = caret
+    while (memberStart > 0 && isIdentifierChar(text[memberStart - 1])) memberStart--
+    if (memberStart == 0) return null
+
+    val separator = text[memberStart - 1]
+    val dotted = separator == '.'
+    // Ciallo writes `@x local 1` with a space instead of a dot; that is the only space-separated
+    // member form, and it only applies to a bare `@name` receiver. `at(1, 3) build x` is a
+    // different construct (a free function whose value comes from a call) and must not be read as
+    // a member request, or `build`'s modifiers would be hidden.
+    if (!dotted) {
+      if (!separator.isWhitespace() || separator == '\n') return null
+      val receiverStart = symbolReceiverStart(text, memberStart) ?: return null
+      val receiver = text.substring(receiverStart, memberStart).trimEnd()
+      if (!receiver.startsWith("@") || receiver.contains('.')) return null
+      return MemberContext(
+        receiver = receiver.removePrefix("@"),
+        member = text.substring(memberStart, caret),
+        receiverStart = receiverStart,
+        at = true,
+        spaceSeparated = true,
+      )
+    }
+
+    val receiverEnd = memberStart - 1
+    val receiverStart = receiverStartBefore(text, receiverEnd) ?: return null
+    if (receiverStart >= receiverEnd) return null
+    val receiver = text.substring(receiverStart, receiverEnd)
+
+    // `@` only applies when it directly starts the whole chain.
+    val at = receiver.startsWith("@")
+    return MemberContext(
+      receiver = if (at) receiver.substring(1) else receiver,
+      member = text.substring(memberStart, caret),
+      receiverStart = receiverStart,
+      at = at,
+    )
+  }
+
+  /**
+   * Start of a bare `@name` / `name` receiver followed by whitespace, or `null`.
+   *
+   * Only a plain identifier receiver qualifies: `at(1, 3) build` must not become a member request
+   * for `at`, because `build` there is a chained call whose receiver is the whole call (and is
+   * already handled by the dotted form).
+   */
+  private fun symbolReceiverStart(text: String, memberStart: Int): Int? {
+    var end = memberStart
+    while (end > 0 && text[end - 1].isWhitespace() && text[end - 1] != '\n') end--
+    if (end == 0) return null
+    var start = end
+    while (start > 0 && isIdentifierChar(text[start - 1])) start--
+    if (start == end) return null
+    if (start > 0 && text[start - 1] == '@') start--
+    return start
+  }
+
+  private fun isIdentifierChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'
+
+  /**
+   * Scans backwards from [end] to the start of the receiver expression.
+   *
+   * Handles a trailing `)` (skip to its matching `(`), then continues over `name.` segments so
+   * `obj.field` is one receiver while `at(1, 3)` keeps its arguments.
+   */
+  private fun receiverStartBefore(text: String, end: Int): Int? {
+    var index = end
+    while (true) {
+      // Skip trailing spaces.
+      while (index > 0 && text[index - 1].isWhitespace() && text[index - 1] != '\n') index--
+      if (index == 0) return null
+
+      var progressed = false
+      // A closing parenthesis ends a call: walk back to its opener.
+      if (text[index - 1] == ')') {
+        val open = matchingOpenParen(text, index - 1) ?: return null
+        index = open
+        progressed = true
+      }
+      // The callee / variable name before it.
+      val nameEnd = index
+      while (index > 0 && isIdentifierChar(text[index - 1])) index--
+      if (index < nameEnd) progressed = true
+
+      // A leading `@` belongs to the expression.
+      if (index > 0 && text[index - 1] == '@') {
+        index--
+        return index
+      }
+
+      if (!progressed) return null
+      // Continue across `foo.` so a dotted receiver is scanned as a whole; stop at anything else.
+      if (index > 0 && text[index - 1] == '.') {
+        index--
+        continue
+      }
+      return index
+    }
+  }
+
+  /** Index of the `(` matching the `)` at [close], skipping string literals. */
+  private fun matchingOpenParen(text: String, close: Int): Int? {
+    var depth = 0
+    var index = close
+    while (index >= 0) {
+      when (text[index]) {
+        ')' -> depth++
+        '(' -> {
+          depth--
+          if (depth == 0) return index
+        }
+        '"' -> {
+          // Walk back to the opening quote of this literal.
+          index--
+          while (index >= 0 && text[index] != '"') {
+            if (text[index] == '\\') index--
+            index--
+          }
+        }
+      }
+      index--
+    }
+    return null
+  }
+
+  /** Completion for [request], offering the members of whatever its receiver resolves to. */
+  private fun completeMembers(request: MemberContext, text: String, caret: Int): List<CodeCompletion> {
+    val offers = LinkedHashMap<String, CodeCompletion>()
+    val start = request.receiverStart
+    // Keep the separator the user wrote: `at(1, 3).build` stays dotted, but `@x local` must not
+    // turn into `@x.local` — both are valid, yet the space form is what the user is typing.
+    val separator = if (request.spaceSeparated) " " else "."
+    val prefix = request.receiver + separator
+    val at = request.at
+    val member = request.member
+
+    // `local` / `mount` / `set` are members of every name literal (`CialloSymbolMembers`), not of
+    // the value the name resolves to; they are the only members a bare `@x` has.
+    if (at) addSymbolVariableOps(offers, start, caret, prefix, member)
+
+    val value = resolveReceiver(request.receiver)
+    when {
+      value is CialloHostValue ->
+        addHostMembers(offers, start, caret, at, prefix, member, value.typeName)
+      value != null ->
+        addValueMembers(offers, start, caret, at, prefix, member, value)
+      else -> {
+        addCallResultMembers(offers, start, caret, at, prefix, member, request.receiver)
+        addNamespaceMembers(offers, start, caret, at, prefix, member, request.receiver)
+      }
+    }
+
+    if (offers.isEmpty()) return emptyList()
+    // Replaces the whole receiver chain, so `at(1, 3).bu` becomes `at(1, 3).build`. The ranking
+    // word keeps the leading `@`, because `@obj.f` must match a candidate labelled `@obj.field`.
+    val rankWord = (if (at) "@" else "") + prefix + member
+    return rank(offers.values.toList(), rankWord)
+  }
+
+  /** `@x local` / `@x.local`: the three variable operations native to name literals. */
+  private fun addSymbolVariableOps(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    prefix: String,
+    member: String,
+  ) {
+    for (name in CialloScope.reserved) {
+      if (!name.startsWith(member)) continue
+      val text = "@$prefix$name"
+      offers.putIfAbsent(
+        text,
+        CodeCompletion(
+          text = text,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = when (name) {
+            "local" -> "local(value)"
+            "mount" -> "mount(value)"
+            else -> "set(value)"
+          },
+          kind = CodeCompletionKind.KEYWORD,
+        ),
+      )
+    }
   }
 
   private fun addHostMembers(
@@ -98,10 +307,10 @@ class CialloEditorCompleter @JvmOverloads constructor(
     at: Boolean,
     prefix: String,
     member: String,
-    receiver: CialloHostValue,
+    typeName: String,
   ) {
     val surface = environment.hostSurface
-    for (name in surface.memberNames(receiver.typeName)) {
+    for (name in surface.memberNames(typeName)) {
       if (!name.startsWith(member)) continue
       val text = (if (at) "@" else "") + prefix + name
       offers.putIfAbsent(
@@ -110,8 +319,187 @@ class CialloEditorCompleter @JvmOverloads constructor(
           text = text,
           replaceStart = start,
           replaceEnd = caret,
-          detail = surface.memberSignatures(receiver.typeName, name).joinToString(" | "),
+          detail = surface.memberSignatures(typeName, name).joinToString(" | "),
           kind = CodeCompletionKind.FIELD,
+        ),
+      )
+    }
+  }
+
+  /**
+   * Members of a value the interpreter can already resolve (`obj.field`, primitives, arrays).
+   *
+   * These come from the value's own member table, so they include everything the runtime
+   * supports even when no host surface describes it.
+   */
+  private fun addValueMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+    receiver: CialloValue,
+  ) {
+    val target = receiver.memberTarget()
+    for (name in target.properties()) {
+      if (!name.startsWith(member)) continue
+      val text = (if (at) "@" else "") + prefix + name
+      val signatures = target.memberTableView()?.parameterLists(name).orEmpty()
+      offers.putIfAbsent(
+        text,
+        CodeCompletion(
+          text = text,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = if (signatures.isEmpty()) name else renderSignatures(name, signatures),
+          kind = if (signatures.isEmpty()) CodeCompletionKind.FIELD else CodeCompletionKind.FUNCTION,
+        ),
+      )
+    }
+  }
+
+  /**
+   * Members of a call's result: `at(1, 3).build`, `region(...).fillFloor`, ...
+   *
+   * The call is not evaluated (completion must never run host code), so the result type is read
+   * from the host surface's `returns` metadata: the leading identifier is looked up as a free
+   * function, and its declared return class is mapped back to the alias whose members are offered.
+   * A chain is followed one call at a time, so `at(1, 3).around3().` also works.
+   */
+  private fun addCallResultMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+    receiverText: String,
+  ) {
+    if (at) return
+    val aliases = callResultAliases(receiverText)
+    if (aliases.isEmpty()) return
+    for (alias in aliases) addHostMembers(offers, start, caret, false, prefix, member, alias)
+
+    // A pending action's modifiers are parameters of the action itself, offered after the dot of
+    // a *position* rather than of a call result; nothing extra to add here.
+  }
+
+  /**
+   * Resolves every alias a call chain may produce, without running any host code.
+   *
+   * `at(1, 3)` -> `Point` and `Vec` (both overloads are real), `at(1, 3).around3()` -> `Region`.
+   * Overloads are kept as a set along the way because a name can have several signatures with
+   * different result types; dropping either would hide members the user can actually call.
+   */
+  private fun callResultAliases(receiverText: String): Set<String> {
+    val steps = chainSteps(receiverText)
+    if (steps.isEmpty()) return emptySet()
+
+    val surface = environment.hostSurface
+    val head = steps.first()
+    var aliases = surface.functionReturnAliases(head.name).toSet()
+    if (aliases.isEmpty()) return emptySet()
+    for (step in steps.drop(1)) {
+      // Every step after the first is a member call on the previous result.
+      aliases = aliases.flatMapTo(linkedSetOf()) { alias ->
+        surface.memberReturnAliases(alias, step.name)
+      }
+      if (aliases.isEmpty()) return emptySet()
+    }
+    return aliases
+  }
+
+  /**
+   * Splits a chain like `at(1, 3).around3().camera` into its call/member steps, ignoring arguments.
+   *
+   * Only structure is needed, so parentheses are skipped wholesale rather than parsed; a string
+   * literal inside them is skipped too, so a `)` in an argument does not end the wrong segment.
+   */
+  private fun chainSteps(receiverText: String): List<ChainStep> {
+    val steps = ArrayList<ChainStep>()
+    var index = 0
+    val text = receiverText.trim()
+    if (text.isEmpty()) return steps
+
+    while (index < text.length) {
+      // Separators before a step: `.` or whitespace.
+      while (index < text.length && (text[index] == '.' || text[index].isWhitespace())) index++
+      val nameStart = index
+      while (index < text.length && (text[index].isLetterOrDigit() || text[index] == '_')) index++
+      if (index == nameStart) return steps.ifEmpty { emptyList() } // not a plain name chain
+      val name = text.substring(nameStart, index)
+
+      var call = false
+      while (index < text.length && text[index].isWhitespace()) index++
+      if (index < text.length && text[index] == '(') {
+        call = true
+        index = skipParentheses(text, index)
+        if (index < 0) return emptyList()
+      }
+      steps += ChainStep(name, call)
+
+      while (index < text.length && text[index].isWhitespace()) index++
+      if (index < text.length && text[index] != '.' && !text[index].isLetterOrDigit()) break
+    }
+    return steps
+  }
+
+  /** Skips a balanced `( ... )` starting at [start]; returns the index after the closer or -1. */
+  private fun skipParentheses(text: String, start: Int): Int {
+    var depth = 0
+    var index = start
+    var inString = false
+    while (index < text.length) {
+      val ch = text[index]
+      when {
+        inString -> {
+          if (ch == '\\') index++ else if (ch == '"') inString = false
+        }
+        ch == '"' -> inString = true
+        ch == '(' -> depth++
+        ch == ')' -> {
+          depth--
+          if (depth == 0) return index + 1
+        }
+      }
+      index++
+    }
+    return -1
+  }
+
+  /** One segment of a completion chain: a name, and whether it was called. */
+  private data class ChainStep(val name: String, val call: Boolean)
+
+  /**
+   * Members of a namespace a [peroxicore.ciallo.ops.CialloNameResolver] provides.
+   *
+   * `@Blocks` is not in [CialloEnvironment.symbols]: Ponder's resolver answers it, so completion
+   * cannot enumerate it from the environment alone. The resolver advertises its namespaces and
+   * their member lists through [CialloNameResolver.names] / [CialloNameResolver.namespaceMembers],
+   * so `@Blocks.cop` lists `copperWall` and friends.
+   */
+  private fun addNamespaceMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+    receiverText: String,
+  ) {
+    if (!at) return
+    val path = receiverText.split('.')
+    for (name in environment.operations.resolverMembers(path)) {
+      if (!name.startsWith(member)) continue
+      val text = "@$prefix$name"
+      offers.putIfAbsent(
+        text,
+        CodeCompletion(
+          text = text,
+          replaceStart = start,
+          replaceEnd = caret,
+          kind = CodeCompletionKind.MODULE,
         ),
       )
     }

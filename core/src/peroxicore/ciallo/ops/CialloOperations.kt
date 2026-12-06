@@ -91,6 +91,23 @@ fun interface CialloNumberSuffixParser : CialloOperation {
 /** Resolves a name that the scopes and registered symbols could not resolve. */
 interface CialloNameResolver : CialloOperation {
   fun resolve(interpreter: CialloInterpreter, path: List<String>): CialloValue?
+
+  /**
+   * Names this resolver can answer, for completion.
+   *
+   * A resolver that resolves dynamically (`@Blocks.x` -> whatever content exists) cannot list
+   * everything, but it can list the namespaces it owns (`Blocks`), so the editor at least offers
+   * `@Blocks.` and can ask [namespaceMembers] for the rest. Returning an empty list keeps
+   * completion silent about the resolver.
+   */
+  fun names(): Collection<String> = emptyList()
+
+  /**
+   * Member names of a namespace path this resolver owns, or `null` when the path is not one of
+   * [names]. `@Blocks.copperWall` is such a lookup: the namespace is `Blocks` and the member is
+   * `copperWall`.
+   */
+  fun namespaceMembers(path: List<String>): Collection<String>? = null
 }
 
 /**
@@ -166,6 +183,13 @@ class CialloOperations {
   fun numberSuffixParsers(): List<CialloNumberSuffixParser> = numberSuffixParsers.toList()
 
   fun symbolResolvers(): List<CialloNameResolver> = nameResolvers.toList()
+
+  /** Every name a resolver advertises, for completion of `@`-prefixed names. */
+  fun resolverNames(): Collection<String> = nameResolvers.flatMap { it.names() }.toSet()
+
+  /** Members a resolver offers for a namespace path, first non-null answer winning. */
+  fun resolverMembers(path: List<String>): Collection<String> =
+    nameResolvers.firstNotNullOfOrNull { it.namespaceMembers(path) } ?: emptyList()
 
   fun add(operation: CialloOperation) {
     when (operation) {

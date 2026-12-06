@@ -54,6 +54,7 @@ kotlin {
   }
 }
 
+/*
 tasks {
   val d8 = configurations.getByName("d8")
   val mainOutput = the<SourceSetContainer>()
@@ -129,8 +130,7 @@ tasks {
 
       inputs.files(originJar, dexJar)
     }
-
-}
+}*/
 
 tasks.withType<Jar>().configureEach {
   if (name != "sourcesJar" && name != "javadocJar") {

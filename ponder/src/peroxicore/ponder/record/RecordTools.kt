@@ -25,6 +25,11 @@ class RecordTools : FloatingTable() {
   val style = Styles.cleari
   val settingsDialog = RecordSettingsDialog()
 
+  /** Ciallo scene editor dialog; created on first use. */
+  private val sceneEditor: peroxicore.ponder.ui.CialloSceneEditor by lazy {
+    peroxicore.ponder.ui.CialloSceneEditor()
+  }
+
   val recordButton: ImageButton
   val stopButton: ImageButton
   val previewButton: ImageButton
@@ -35,6 +40,13 @@ class RecordTools : FloatingTable() {
     PeroxiCore.debugTools.buttonsBar
       .button(Icon.pick, style) {
         this.visible = !this.visible
+      }
+      .size(defSize)
+
+    // Opens the Ciallo scene editor next to the recording tools.
+    PeroxiCore.debugTools.buttonsBar
+      .button(Icon.terminal, style) {
+        if (sceneEditor.isShown) sceneEditor.hide() else sceneEditor.show()
       }
       .size(defSize)
 

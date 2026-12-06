@@ -35,17 +35,31 @@ class CialloSceneScriptTest {
   fun sceneChainUsesTheDocumentedShapes() {
     val script =
       """
+      target @Blocks.itemSource
+      tag "blocks"
+      duration 10s
+      world(11, 11) {
+        fillFloor @Blocks.stone
+      }
+
+      frame(1s) {
+        at(2, 5) build @Blocks.itemSource
+        build @Blocks.itemSource config @Items.copper at(4, 4)
+        at(5, 5) showConfig()
+      }
+      """.trimIndent()
+    assertEquals(script + "\n", CialloFormatter.format(script + "\n"))
+  }
+
+  @Test
+  fun blockSceneFormIsStillAccepted() {
+    val script =
+      """
       @Blocks.itemSource scene {
         tag "blocks"
         duration 10s
         world(11, 11) {
           fillFloor @Blocks.stone
-        }
-
-        frame(1s) {
-          at(2, 5) build @Blocks.itemSource
-          build @Blocks.itemSource config @Items.copper at(4, 4)
-          at(5, 5) showConfig()
         }
       }
       """.trimIndent()
@@ -53,9 +67,18 @@ class CialloSceneScriptTest {
   }
 
   @Test
+  fun flatDocumentIsRecognised() {
+    assertTrue(CialloPonder.isFlatScene("target @Blocks.itemSource\ntag \"blocks\"\n"))
+    assertTrue(CialloPonder.isFlatScene("// a comment\ntarget @Blocks.duo\n"))
+    assertFalse(CialloPonder.isFlatScene("@Blocks.duo scene {\n}\n"))
+    assertFalse(CialloPonder.isFlatScene("print(1)\n"))
+    assertFalse(CialloPonder.isFlatScene("targeting @Blocks.duo\n"))
+  }
+
+  @Test
   fun timeLiteralsInsideFramesAreAccepted() {
     for (tick in listOf("1s", "60t", "1m", "2h", "1.5s", "30")) {
-      val source = "@Blocks.duo scene {\n  frame($tick) {\n    full()\n  }\n}\n"
+      val source = "target @Blocks.duo\nframe($tick) {\n  full()\n}\n"
       assertNotNull(CialloFormatter.format(source), tick)
     }
   }

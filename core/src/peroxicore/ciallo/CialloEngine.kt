@@ -30,7 +30,8 @@ class CialloEngine(
 ) {
   val globalScope: CialloScope get() = environment.globalScope
 
-  fun execute(source: String, sourceName: String = "<ciallo>"): CialloValue {
+  /** Parses [source] without running it. Throws [CialloSyntaxException] on a grammar error. */
+  fun parse(source: String, sourceName: String = "<ciallo>"): CialloParser.ProgramContext {
     val lexer = CialloLexer(CharStreams.fromString(source, sourceName))
     lexer.removeErrorListeners()
     lexer.addErrorListener(CialloErrorListener)
@@ -38,10 +39,21 @@ class CialloEngine(
     val parser = CialloParser(CommonTokenStream(lexer))
     parser.removeErrorListeners()
     parser.addErrorListener(CialloErrorListener)
-
-    val program = parser.program()
-    return CialloInterpreter(environment, globalScope).execute(program)
+    return parser.program()
   }
+
+  fun execute(source: String, sourceName: String = "<ciallo>"): CialloValue =
+    CialloInterpreter(environment, globalScope).execute(parse(source, sourceName))
+
+  /**
+   * Runs an already-parsed [program] in [scope] instead of the global scope.
+   *
+   * Hosts that execute a script against a block-scoped surface (Ponder scenes define their
+   * timeline functions in a [peroxicore.ciallo.host.CialloNatives] backing) parse once and run
+   * here; blocks the program creates keep [scope] as their closure, so they can be replayed later.
+   */
+  fun executeInScope(program: CialloParser.ProgramContext, scope: CialloScope): CialloValue =
+    CialloInterpreter(environment, globalScope).executeInScope(program, scope)
 
   fun executeFile(file: File): CialloValue = execute(file.readText(), file.name)
 }

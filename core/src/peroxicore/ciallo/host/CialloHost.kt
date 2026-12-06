@@ -145,6 +145,13 @@ class CialloHostOverload(
   val invoke: (CialloCallContext, Any?, List<Any?>) -> Any?,
   /** Whether the call is a world action, so a recorder should defer it. */
   val record: Boolean = false,
+  /**
+   * The host class the overload returns, or `null` for `Unit`/scalars.
+   *
+   * Completion uses it to answer `at(1, 3).` — the call's result type decides which members are
+   * offered. It is informational only; dispatch never reads it.
+   */
+  val returns: Class<*>? = null,
 )
 
 /**
@@ -190,8 +197,9 @@ class CialloHostFunctions(
     params: List<CialloHostParam>,
     record: Boolean = false,
     invoke: (CialloCallContext, Any?, List<Any?>) -> Any?,
+    returns: Class<*>? = null,
   ): Int {
-    overloads += CialloHostOverload(params, invoke, record)
+    overloads += CialloHostOverload(params, invoke, record, returns)
     return overloads.size - 1
   }
 
@@ -203,6 +211,9 @@ class CialloHostFunctions(
   }
 
   fun params(index: Int): List<CialloHostParam> = overloads[index].params
+
+  /** The host class overload [index] returns, if one was declared. */
+  fun returns(index: Int): Class<*>? = overloads[index].returns
 
   /** Every parameter name across the overloads; used by pending-action modifiers. */
   fun paramNames(): Set<String> = overloads.flatMapTo(linkedSetOf()) { overload -> overload.params.map { it.name } }
@@ -486,8 +497,9 @@ class CialloHostBinder(
     name: String,
     params: List<CialloHostParam>,
     record: Boolean = false,
+    returns: Class<*>? = null,
     body: (CialloCallContext, List<Any?>) -> Any?,
-  ): Int = functionGroup(name).add(params, record) { context, _, args -> body(context, args) }
+  ): Int = functionGroup(name).add(params, record, { context, _, args -> body(context, args) }, returns)
 
   /** Registers a member overload, e.g. `Point.setBlock(block)`. */
   fun member(
@@ -495,10 +507,24 @@ class CialloHostBinder(
     name: String,
     params: List<CialloHostParam>,
     record: Boolean = false,
+    returns: Class<*>? = null,
     body: (CialloCallContext, Any, List<Any?>) -> Any?,
-  ): Int = memberGroup(type, name).add(params, record) { context, receiver, args ->
+  ): Int = memberGroup(type, name).add(params, record, { context, receiver, args ->
     body(context, receiver ?: throw CialloRuntimeException("'$name' needs a receiver"), args)
-  }
+  }, returns)
+
+  /** Every host class a free function may return, across its overloads. */
+  fun returnTypes(name: String): List<Class<*>> = overloadReturnTypes(functions[name])
+
+  /** Every host class a member may return, across its overloads. */
+  fun memberReturnTypes(
+    type: Class<*>,
+    name: String,
+  ): List<Class<*>> = overloadReturnTypes(members[type]?.get(name))
+
+  private fun overloadReturnTypes(group: CialloHostFunctions?): List<Class<*>> =
+    group?.let { functions -> (0 until functions.size).mapNotNull { functions.returns(it) }.distinct() }
+      ?: emptyList()
 
   private fun memberGroup(
     type: Class<*>,
@@ -522,9 +548,9 @@ class CialloHostBinder(
   ): Int {
     val free = functionGroup(name)
     val freeIndex =
-      free.add(params, record = true) { context, receiver, args ->
+      free.add(params, record = true, invoke = { context, receiver, args ->
         body(context, receiver ?: throw CialloRuntimeException("'$name' needs a receiver"), args)
-      }
+      })
     free.markPending(freeIndex)
     if (free.position == null) {
       free.position = {
@@ -565,23 +591,30 @@ class CialloHostBinder(
   fun surface(): CialloHostSurface {
     val functions = linkedMapOf<String, List<List<CialloHostParam>>>()
     val actions = linkedMapOf<String, Set<String>>()
+    val functionReturns = linkedMapOf<String, List<String>>()
     this.functions.forEach { (name, group) ->
       if (name in skipped) return@forEach
       functions[name] = (0 until group.size).map { group.params(it) }
       // `action()` marks the *free* group pending and the member group is a separate instance, so
       // a deferred action's modifiers are discovered here, from the free function.
       if (group.hasPending) actions[name] = group.paramNames()
+      val returns = returnTypes(name).map(::aliasName)
+      if (returns.isNotEmpty()) functionReturns[name] = returns
     }
 
     val members = linkedMapOf<String, MutableMap<String, List<List<CialloHostParam>>>>()
+    val memberReturns = linkedMapOf<String, MutableMap<String, List<String>>>()
     this.members.forEach { (type, groups) ->
       val typeName = aliasName(type)
       val table = members.getOrPut(typeName) { linkedMapOf() }
+      val returns = memberReturns.getOrPut(typeName) { linkedMapOf() }
       groups.forEach { (name, group) ->
         if (name in skipped) return@forEach
         table[name] = (0 until group.size).map { group.params(it) }
         // A member-only pending group (a host that built the action by hand) still counts.
         if (group.hasPending) actions[name] = group.paramNames()
+        val memberAliases = memberReturnTypes(type, name).map(::aliasName)
+        if (memberAliases.isNotEmpty()) returns[name] = memberAliases
       }
     }
 
@@ -590,6 +623,8 @@ class CialloHostBinder(
       members = members,
       actions = actions,
       aliases = aliases.entries.associate { (type, name) -> name to type },
+      functionReturns = functionReturns,
+      memberReturns = memberReturns,
     )
   }
 }

@@ -1,0 +1,193 @@
+package peroxicore.ponder.ui
+
+import arc.*
+import arc.files.*
+import arc.input.*
+import arc.scene.event.*
+import arc.scene.style.*
+import arc.scene.ui.*
+import arc.scene.ui.layout.*
+import arc.util.*
+import mindustry.*
+import mindustry.gen.*
+import mindustry.ui.*
+import peroxicore.ciallo.*
+import peroxicore.ponder.api.*
+import peroxicore.ponder.api.ciallo.*
+import peroxicore.ui.*
+
+/**
+ * 用于编写思索场景（Ponder scene）的 Ciallo 代码编辑器。
+ *
+ * 脚本是「扁平文档」形式，第一条语句 `target @Blocks.x` 指定思索对象：
+ *
+ * ```
+ * target @Blocks.itemSource
+ * tag "blocks"
+ * duration 10s
+ * world(11, 11) {
+ *   fillFloor @Blocks.stone
+ * }
+ * frame(1s) {
+ *   at(2, 5) build @Blocks.itemSource
+ * }
+ * ```
+ *
+ * 「运行」会解析并在 [CialloPonder.environment] 里录制场景、注册进
+ * [PonderRegistry]，然后直接打开思索界面；语法与运行时错误显示为对话框，不会中断游戏。
+ *
+ * 补全走 [CialloCodeLanguage]，因此 `build`/`at`/`frame` 等由 KSP 生成的场景表面在第一次
+ * 打开编辑器时就已可用（[CialloPonder.editorLanguage] 会预先发布一次 binder 快照）。
+ */
+class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
+
+  /** 编辑器本体，语言绑定到共享的 Ponder 环境。 */
+  val codeArea: PCodeArea =
+    PCodeArea(
+      DEFAULT_SCRIPT,
+      PCodeArea.defaultStyle(),
+      CialloPonder.editorLanguage(),
+    )
+
+  /** 最近一次运行成功生成的场景；`null` 表示还没运行成功过。 */
+  var lastScene: peroxicore.ponder.scene.UnlockableContentPonder? = null
+    private set
+
+  init {
+    setSize(Scl.scl(760f), Scl.scl(560f))
+    cont.clearChildren()
+    cont.margin(6f)
+
+    cont.table(Styles.black6) { bar ->
+      bar.margin(4f)
+      bar.left()
+      bar.defaults().size(Scl.scl(34f)).padLeft(Scl.scl(2f)).padRight(Scl.scl(2f))
+
+      fun tool(icon: Drawable, tip: String, action: () -> Unit) {
+        bar.button(icon, Styles.flati, action).tooltip(tip)
+      }
+
+      tool(Icon.playSmall, "运行并查看") { runScript() }
+      tool(Icon.saveSmall, "导出 .ciallo") { exportScript() }
+      tool(Icon.downloadSmall, "导入 .ciallo") { importScript() }
+      tool(Icon.refreshSmall, "格式化") { formatScript() }
+      tool(Icon.copySmall, "复制") { Core.app.clipboardText = codeArea.text }
+      tool(Icon.pasteSmall, "粘贴") { Core.app.clipboardText?.let { codeArea.insertAtCursor(it) } }
+
+      bar.add().growX()
+      // Fixed-width so the tools stay packed on the left and the run action reads as a button.
+      bar
+        .button("运行 (Ctrl+Enter)", Styles.flatt) { runScript() }
+        .size(Scl.scl(170f), Scl.scl(30f))
+        .padRight(Scl.scl(4f))
+    }
+    .growX()
+    .row()
+
+    cont.add(codeArea).grow().row()
+
+    // Ctrl+Enter runs the scene, matching the usual "run this file" shortcut. The dialog is an
+    // ancestor of the editor, so the capture listener sees the key before the text area does.
+    // Enter also produces a separate `keyTyped('\n')`, which must be swallowed too — otherwise a
+    // newline lands in the buffer right after the run.
+    addCaptureListener(
+      object : InputListener() {
+        override fun keyDown(event: InputEvent, keycode: KeyCode): Boolean {
+          if (Core.input.ctrl() && keycode == KeyCode.enter) {
+            runScript()
+            suppressNewline = true
+            event.stop()
+            return true
+          }
+          return false
+        }
+
+        override fun keyTyped(event: InputEvent, character: Char): Boolean {
+          if (suppressNewline && (character == '\n' || character == '\r')) {
+            suppressNewline = false
+            event.stop()
+            return true
+          }
+          return false
+        }
+      }
+    )
+
+    closeOnBackKey = true
+  }
+
+  /** Set when Ctrl+Enter ran the scene, so the matching `keyTyped('\n')` is dropped. */
+  private var suppressNewline = false
+
+  /** Parses the buffer, records the scene, then shows it. Failures are reported, never thrown. */
+  fun runScript() {
+    val source = codeArea.text
+    if (source.isBlank()) {
+      Vars.ui.showInfoFade("脚本为空")
+      return
+    }
+    try {
+      val scene = CialloPonder.define(source, "<editor>")
+      lastScene = scene
+      Vars.ui.showInfoFade("已生成思索场景：${scene.name}")
+      Core.app.post {
+        // Close the editor first so the Ponder dialog is not stacked under it.
+        hide()
+        PonderRegistry.show(scene.content)
+      }
+    } catch (e: CialloSyntaxException) {
+      showError("语法错误", e.message ?: "无法解析脚本")
+    } catch (e: CialloRuntimeException) {
+      showError("运行错误", e.message ?: "脚本执行失败")
+    } catch (e: Throwable) {
+      Vars.ui.showException("场景生成失败", e)
+    }
+  }
+
+  private fun showError(title: String, message: String) {
+    Vars.ui.showErrorMessage("$title：$message")
+  }
+
+  /** Writes the buffer to a `.ciallo` file, named after the scene target when possible. */
+  private fun exportScript() {
+    FileChooser.export("scene", "ciallo") { file -> file.writeString(codeArea.text) }
+  }
+
+  /** Loads a `.ciallo` file into the buffer. */
+  private fun importScript() {
+    FileChooser.open("ciallo").submit { file: Fi ->
+      Core.app.post {
+        try {
+          codeArea.replaceText(file.readString())
+        } catch (e: Throwable) {
+          Vars.ui.showException("读取失败", e)
+        }
+      }
+    }
+  }
+
+  private fun formatScript() {
+    if (!codeArea.format()) {
+      Vars.ui.showErrorMessage("格式化失败：源码有语法错误")
+    }
+  }
+
+  companion object {
+    /** Starting buffer, mirroring the documented flat scene shape. */
+    @JvmField
+    val DEFAULT_SCRIPT: String =
+      """
+      target @Blocks.itemSource
+      tag "blocks"
+      duration 10s
+      world(11, 11) {
+        fillFloor @Blocks.stone
+      }
+
+      frame(1s) {
+        at(2, 5) build @Blocks.itemSource
+        at(5, 5).showConfig()
+      }
+      """.trimIndent() + "\n"
+  }
+}

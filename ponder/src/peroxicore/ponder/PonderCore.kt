@@ -252,9 +252,10 @@ object PonderCore : ApplicationListener, TimelineContext {
   /**
    * Runs every Ciallo script in the Ponder mod's `scripts` folder, if present.
    *
-   * Scripts define scenes with `@Blocks.x scene { ... }`, so they register through
-   * [peroxicore.ponder.api.ciallo.CialloPonder] and show up next to the Kotlin ones.
-   * Loading failures are logged instead of aborting the whole Ponder startup.
+   * A script may use either the flat document form (`target @Blocks.x` + top-level settings, see
+   * [peroxicore.ponder.api.ciallo.CialloPonder.define]) or the inline `@Blocks.x scene { ... }`
+   * form; both register through [peroxicore.ponder.api.ciallo.CialloPonder] and show up next to
+   * the Kotlin ones. Loading failures are logged instead of aborting the whole Ponder startup.
    */
   fun loadCialloScripts() {
     val mod = Vars.mods?.getMod(PeroxiCorePonder::class.java) ?: return

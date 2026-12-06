@@ -6,11 +6,11 @@ package peroxicore.ciallo.host
  *
  * The binder publishes functions into a scope that only scripts see, and member tables travel with
  * wrapped values, so neither is enumerable from [CialloEnvironment] alone. Hosts that want the
- * editor to complete their surface install a snapshot here:
+ * editor to complete their surface publish a snapshot here:
  *
  * ```kotlin
  * binder.install()
- * environment.hostSurface = binder.surface()
+ * environment.publishHostSurface(binder.surface())
  * ```
  *
  * Keys are the same names scripts use: free-function names, receiver type aliases and action
@@ -23,8 +23,19 @@ class CialloHostSurface @JvmOverloads constructor(
   /** Receiver type alias (`Point`) to member name to overload parameter lists. */
   val members: Map<String, Map<String, List<List<CialloHostParam>>>> = emptyMap(),
   /** Deferred action name to the modifier names its overloads accept (`build` -> `config`, ...). */
-  val actions: Map<String, Set<String>> = emptyMap(),  /** Receiver type alias to the host class it wraps, so a value can be matched to [members]. */
+  val actions: Map<String, Set<String>> = emptyMap(),
+  /** Receiver type alias to the host class it wraps, so a value can be matched to [members]. */
   val aliases: Map<String, Class<*>> = emptyMap(),
+  /**
+   * Free function name to every alias its overloads return.
+   *
+   * A name may have several overloads with different result types (`at(Int, Int)` returns `Point`,
+   * `at(Float, Float)` returns `Vec`); completion offers the union of their members, so no
+   * overload's surface is lost.
+   */
+  val functionReturns: Map<String, List<String>> = emptyMap(),
+  /** Receiver type alias to member name to every alias that member's overloads return. */
+  val memberReturns: Map<String, Map<String, List<String>>> = emptyMap(),
 ) {
   /** Rendered signatures for a host free function, e.g. `at(x, y)`. */
   fun functionSignatures(name: String): List<String> = render(functions[name].orEmpty())
@@ -35,6 +46,15 @@ class CialloHostSurface @JvmOverloads constructor(
 
   /** Every member name [typeName] exposes, across all tables the host registered. */
   fun memberNames(typeName: String): Collection<String> = members[typeName]?.keys.orEmpty()
+
+  /** Every alias [name] may return, or an empty list for a command/scalar. */
+  fun functionReturnAliases(name: String): List<String> = functionReturns[name].orEmpty()
+
+  /** Every alias `typeName.name` may return. */
+  fun memberReturnAliases(
+    typeName: String,
+    name: String,
+  ): List<String> = memberReturns[typeName]?.get(name).orEmpty()
 
   /** The [CialloHostParam]s of one overload, for tooltips. */
   fun functionParams(name: String): List<List<CialloHostParam>> = functions[name].orEmpty()
@@ -54,7 +74,28 @@ class CialloHostSurface @JvmOverloads constructor(
         },
       actions = actions + other.actions,
       aliases = aliases + other.aliases,
+      functionReturns = mergeAliasLists(functionReturns, other.functionReturns),
+      memberReturns =
+        (memberReturns.keys + other.memberReturns.keys).associateWith { typeName ->
+          mergeByName(memberReturns[typeName].orEmpty(), other.memberReturns[typeName].orEmpty())
+        },
     )
+
+  private fun mergeAliasLists(
+    left: Map<String, List<String>>,
+    right: Map<String, List<String>>,
+  ): Map<String, List<String>> =
+    (left.keys + right.keys).associateWith { key ->
+      (left[key].orEmpty() + right[key].orEmpty()).distinct()
+    }
+
+  private fun mergeByName(
+    left: Map<String, List<String>>,
+    right: Map<String, List<String>>,
+  ): Map<String, List<String>> =
+    (left.keys + right.keys).associateWith { key ->
+      (left[key].orEmpty() + right[key].orEmpty()).distinct()
+    }
 
   private fun render(overloads: List<List<CialloHostParam>>): List<String> =
     overloads.map { params ->

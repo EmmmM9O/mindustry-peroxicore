@@ -43,6 +43,22 @@ class CialloInterpreter(
 
   fun execute(program: CialloParser.ProgramContext): CialloValue = visitProgram(program)
 
+  /**
+   * Runs [program] with [scope] as the current scope, restoring the previous one afterwards.
+   *
+   * Used by hosts that parse once and run against a block scope (Ponder scenes): blocks the
+   * program creates capture [scope], so they can later be replayed in the same closure.
+   */
+  fun executeInScope(program: CialloParser.ProgramContext, scope: CialloScope): CialloValue {
+    val previous = currentScope
+    currentScope = scope
+    return try {
+      visitProgram(program)
+    } finally {
+      currentScope = previous
+    }
+  }
+
   fun context(): CialloCallContext = CialloCallContext(this, environment, currentScope)
 
   override fun visitProgram(ctx: CialloParser.ProgramContext): CialloValue {

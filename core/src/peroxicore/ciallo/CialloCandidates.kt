@@ -40,13 +40,24 @@ class CialloCandidates(
     if (lastDot >= 0) {
       val prefix = raw.substring(0, lastDot + 1)
       val member = raw.substring(lastDot + 1)
-      val target = resolvePath(raw.substring(0, lastDot))
+      val receiverPath = raw.substring(0, lastDot)
+      val target = resolvePath(receiverPath)
       if (target != null) {
         for (name in target.properties()) {
           if (name.startsWith(member)) {
             val text = form(at, prefix + name)
             result.putIfAbsent(text, memberCandidate(at, prefix, name, target))
           }
+        }
+      }
+      // `local` / `mount` / `set` are members of every name literal, but they are answered by
+      // `CialloSymbolMembers`, not by the value the name refers to. Offer them for any symbol
+      // receiver, even one that is not defined yet (typing `@x.local` before `@x mount`).
+      if (at && receiverPath.isNotEmpty() && !receiverPath.contains('.')) {
+        for (name in CialloScope.reserved) {
+          if (!name.startsWith(member)) continue
+          val text = form(true, prefix + name)
+          result.putIfAbsent(text, CialloCandidate(text, kind = CialloCandidateKind.KEYWORD))
         }
       }
       for (name in commonMembers) {
@@ -71,6 +82,13 @@ class CialloCandidates(
       for (path in environment.symbols.keys) {
         if (!path.contains('.') && path.startsWith(raw)) {
           result.putIfAbsent("@$path", CialloCandidate("@$path", kind = CialloCandidateKind.SYMBOL))
+        }
+      }
+      // Namespaces a name resolver owns (`@Blocks`, `@Items`, ...) are not in `symbols`, because
+      // the resolver answers them dynamically; it advertises their names instead.
+      for (name in environment.operations.resolverNames()) {
+        if (name.startsWith(raw)) {
+          result.putIfAbsent("@$name", CialloCandidate("@$name", kind = CialloCandidateKind.SYMBOL))
         }
       }
     } else {

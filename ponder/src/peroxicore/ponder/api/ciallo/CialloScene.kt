@@ -13,19 +13,37 @@ import peroxicore.ponder.world.*
 /**
  * A Ponder scene written in Ciallo.
  *
- * The body runs once, when the scene is registered, in **recording** mode:
- * timeline settings (`loop`, `speed`, `duration`, `tag`, `world`, `frame`) take
- * effect immediately, while world actions such as `build @Blocks.duo at(4, 4)`
- * are captured by the binder's recorder.  The captured steps, the `world` body
- * and every `frame` body replay later in **live** mode — when Ponder starts the
- * timeline or reaches a keyframe — against [PonderCore].
+ * A script is a flat document: the first `target @Blocks.x` names the content, and the remaining
+ * top-level statements configure and record it.
  *
- * This gives scripts the same lifecycle as the Kotlin DSL, while the action
- * surface stays generated from the Ponder templates by KSP.
+ * ```
+ * target @Blocks.itemSource
+ * tag "blocks"
+ * duration 10s
+ * world(11, 11) {
+ *   fillFloor @Blocks.stone
+ * }
+ *
+ * frame(1s) {
+ *   at(2, 5) build @Blocks.itemSource
+ * }
+ * ```
+ *
+ * The body runs once, when the scene is defined, in **recording** mode: timeline settings
+ * (`target`, `tag`, `loop`, `speed`, `duration`, `world`, `frame`) take effect immediately, while
+ * world actions such as `build @Blocks.duo at(4, 4)` are captured by the binder's recorder.  The
+ * captured steps, the `world` body and every `frame` body replay later in **live** mode — when
+ * Ponder starts the timeline or reaches a keyframe — against [PonderCore].
+ *
+ * This gives scripts the same lifecycle as the Kotlin DSL, while the action surface stays
+ * generated from the Ponder templates by KSP.
+ *
+ * The `@Blocks.x scene { ... }` block form is still accepted: it is the documented shorthand for
+ * inline scripts, and [define] maps it onto the same recording pass.
  */
 class CialloSceneScope(
-  /** The content this scene documents; also the scene title. */
-  val content: UnlockableContent,
+  /** The content this scene documents; also the scene title. `null` until `target` runs. */
+  var content: UnlockableContent? = null,
   private val environment: CialloEnvironment,
 ) {
   /** The action surface, shared by the generated bindings and the recorded steps. */
@@ -67,7 +85,29 @@ class CialloSceneScope(
     binder.recorder = CialloActionRecorder { step -> steps += step }
   }
 
-  /** Runs the scene body in recording mode, in a scope backed by [natives]. */
+  /**
+   * Runs the flat scene document (`target @Blocks.x` + top-level settings) in recording mode.
+   *
+   * The document is parsed and executed in a scope backed by [natives], so timeline functions
+   * and the generated action surface are visible without touching the environment's globals.
+   * Blocks (`world`/`frame` bodies and recorded actions) capture that scope, so [CialloTimeline]
+   * can replay them later.
+   *
+   * @throws CialloRuntimeException when the document never sets `target`
+   */
+  fun define(source: String, sourceName: String = "<ciallo>") {
+    val engine = CialloEngine(environment)
+    val program = engine.parse(source, sourceName)
+    prepare()
+    // The scene surface shadows the environment's globals but keeps them reachable through the
+    // parent, so `mount` still lands in the environment's global scope.
+    engine.executeInScope(program, environment.globalScope.child(CialloNativesBacking(natives)))
+    if (content == null) {
+      throw CialloRuntimeException("scene script needs 'target @Blocks.x' before any other statement")
+    }
+  }
+
+  /** Runs an inline scene body (the `@Blocks.x scene { ... }` form) in recording mode. */
   fun define(body: CialloBlockValue) {
     prepare()
     environment.runInScope(body, natives)
@@ -93,6 +133,15 @@ class CialloSceneScope(
   }
 
   private fun registerTimelineFunctions() {
+    natives.function("target") { context, args ->
+      val value = context.resolve(args.firstOrNull() ?: throw CialloRuntimeException("target expects a content value"))
+      val resolved = (value as? CialloHostObject)?.host ?: value.hostValue
+      content =
+        resolved as? UnlockableContent
+          ?: throw CialloRuntimeException("target expects unlockable content, got ${value.display()}")
+      CialloNil.INSTANCE
+    }
+
     natives.function("tag") { context, args ->
       tags += PonderTag(context.resolve(args[0]).render())
       CialloNil.INSTANCE
@@ -142,6 +191,7 @@ class CialloSceneScope(
   private val timelineHints: Map<String, String>
     get() =
       linkedMapOf(
+        "target" to "target(@Blocks.x)",
         "tag" to "tag(name: String)",
         "loop" to "loop(enabled: Bool)",
         "speed" to "speed(rate: Float|Time)",
@@ -150,9 +200,13 @@ class CialloSceneScope(
         "frame" to "frame(time: Float|Time) { ... }",
       )
 
-  /** Builds the Ponder scene. */
-  fun build(): UnlockableContentPonder =
-    UnlockableContentPonder(content, CialloTimeline(this), tags)
+  /** Builds the Ponder scene; requires `target` to have run. */
+  fun build(): UnlockableContentPonder {
+    val target =
+      content
+        ?: throw CialloRuntimeException("scene script needs 'target @Blocks.x' before any other statement")
+    return UnlockableContentPonder(target, CialloTimeline(this), tags)
+  }
 }
 
 /** A number or a time in game ticks. */

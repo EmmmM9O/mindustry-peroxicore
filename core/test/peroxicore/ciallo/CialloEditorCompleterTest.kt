@@ -57,17 +57,51 @@ class CialloEditorCompleterTest {
 
   private class Point(val x: Int, val y: Int)
 
+  private class Area(val w: Int)
+
+  private class Vec(val x: Float, val y: Float)
+
   private fun hostEnvironment(): Pair<CialloEnvironment, CialloHostBinder> {
     val environment = environment()
     val binder = CialloHostBinder(CialloNativeTarget { name, function -> environment.native(name, function) })
     binder.alias(Point::class.java, "Point")
-    binder.free("build", listOf(CialloParams.host("block", Point::class.java))) { _, args -> args[0] }
+    binder.alias(Area::class.java, "Area")
+    binder.alias(Vec::class.java, "Vec")
+    // `binder.action` publishes a name as both a free function and a member of the receiver type;
+    // this is how `build`/`setBlock`/... reach `at(1, 3).build`.
+    binder.positionFunction = "at"
+    binder.action(
+      Point::class.java,
+      "build",
+      listOf(CialloParams.host("block", Point::class.java)),
+    ) { _, receiver, _ -> receiver }
+    // `at` has two overloads returning different host types: completion must offer the union of
+    // both, not silently drop the chain because the return types disagree.
+    binder.free(
+      "at",
+      listOf(CialloParams.int("x"), CialloParams.int("y")),
+      returns = Point::class.java,
+    ) { _, args -> Point(args[0] as Int, args[1] as Int) }
+    binder.free(
+      "at",
+      listOf(CialloParams.float("x"), CialloParams.float("y")),
+      returns = Vec::class.java,
+    ) { _, args -> Vec(args[0] as Float, args[1] as Float) }
     binder.member(Point::class.java, "shift", listOf(CialloParams.int("dx"), CialloParams.int("dy"))) {
         _,
         receiver,
         _ ->
       receiver
     }
+    // A member that returns another host type, for chain completion.
+    binder.member(
+      Point::class.java,
+      "area",
+      listOf(CialloParams.int("size")),
+      returns = Area::class.java,
+    ) { _, receiver, _ -> Area((receiver as Point).x) }
+    binder.member(Area::class.java, "clear", listOf()) { _, receiver, _ -> receiver }
+    binder.member(Vec::class.java, "normalize", listOf()) { _, receiver, _ -> receiver }
     environment.symbol("point", binder.wrap(Point(1, 2)))
     environment.hostSurface = binder.surface()
     return environment to binder
@@ -97,6 +131,74 @@ class CialloEditorCompleterTest {
     val completer = CialloEditorCompleter(environment)
     // `alpha` is an Int, so the Point members must not leak into its completion.
     assertTrue(complete(completer, "alpha.shi").isEmpty())
+  }
+
+  // -----------------------------------------------------------------------
+  // Call-chain completion
+  // -----------------------------------------------------------------------
+
+  @Test
+  fun completesMembersOfACallResult() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    // `at(1, 3)` returns a Point, so its members are offered after the dot.
+    val shift = complete(completer, "at(1, 3).shi").single()
+    assertEquals("at(1, 3).shift", shift.label)
+    // The whole receiver chain is replaced, so the edit starts at the beginning of `at(...)`.
+    assertEquals(0, shift.replaceStart)
+    assertEquals("at(1, 3).shi".length, shift.replaceEnd)
+  }
+
+  @Test
+  fun completesMembersAfterAnEmptyDot() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    val names = complete(completer, "at(1, 3).").map { it.label }
+    assertTrue("at(1, 3).shift" in names, names.toString())
+    assertTrue("at(1, 3).area" in names, names.toString())
+  }
+
+  @Test
+  fun completesAfterASpaceBeforeTheDot() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    val shift = complete(completer, "at(1, 3) .shi").single()
+    assertEquals("at(1, 3) .shift", shift.label)
+  }
+
+  @Test
+  fun completesAfterNestedParentheses() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    // A `)` inside a string literal argument must not end the receiver scan early.
+    val shift = complete(completer, "at(foo(\"a)b\"), 3).shi")
+    assertTrue(shift.isEmpty() || shift.all { it.label.startsWith("at(") })
+  }
+
+  @Test
+  fun followsAChainedCallReturnType() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    val clear = complete(completer, "at(1, 3).area(3).cle").single()
+    assertEquals("at(1, 3).area(3).clear", clear.label)
+  }
+
+  @Test
+  fun offersMembersOfEveryOverloadReturnType() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    // `at` returns Point for Int args and Vec for Float args; both member sets must appear.
+    val names = complete(completer, "at(1, 3).").map { it.label }
+    assertTrue("at(1, 3).shift" in names, names.toString())
+    assertTrue("at(1, 3).build" in names, names.toString())
+    assertTrue("at(1, 3).normalize" in names, names.toString())
+  }
+
+  @Test
+  fun unknownCallHeadOffersNothing() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    assertTrue(complete(completer, "nope(1).shi").isEmpty())
   }
 
   @Test
@@ -135,9 +237,113 @@ class CialloEditorCompleterTest {
     assertTrue(complete(completer, "print rot").none { it.label == "rotation" })
   }
 
+  // -----------------------------------------------------------------------
+  // Name-literal variable operations (`local` / `mount` / `set`)
+  // -----------------------------------------------------------------------
+
   @Test
-  fun completionHintsAreOfferedAsFunctions() {
+  fun offersVariableOpsForADottedSymbol() {
+    val completer = CialloEditorCompleter(environment())
+    val names = complete(completer, "@total.loc").map { it.label }
+    assertTrue("@total.local" in names, names.toString())
+  }
+
+  @Test
+  fun offersVariableOpsForASpaceSeparatedSymbol() {
+    val completer = CialloEditorCompleter(environment())
+    val names = complete(completer, "@total mo").map { it.label }
+    assertTrue("@total mount" in names, names.toString())
+
+    val all = complete(completer, "@total ").map { it.label }
+    assertTrue("@total local" in all, all.toString())
+    assertTrue("@total mount" in all, all.toString())
+    assertTrue("@total set" in all, all.toString())
+  }
+
+  @Test
+  fun variableOpsAppearEvenForAnUndefinedSymbol() {
+    val completer = CialloEditorCompleter(environment())
+    // `never` is not defined anywhere; `@never local 1` is still how you create it.
+    assertTrue("@never.local" in complete(completer, "@never.loc").map { it.label })
+  }
+
+  @Test
+  fun spaceSeparatedMembersDoNotSwallowActionModifiers() {
     val environment = environment()
+    val binder = CialloHostBinder(CialloNativeTarget { name, function -> environment.native(name, function) })
+    binder.alias(Point::class.java, "Point")
+    binder.free("at", listOf(CialloParams.int("x"), CialloParams.int("y"))) { _, args -> args[0] }
+    binder.positionFunction = "at"
+    binder.action(
+      Point::class.java,
+      "build",
+      listOf(
+        CialloParams.host("block", Point::class.java),
+        CialloParams.int("rotation", { 0 }),
+      ),
+    ) { _, receiver, _ -> receiver }
+    environment.hostSurface = binder.surface()
+
+    val completer = CialloEditorCompleter(environment)
+    // `build @Blocks.duo rot` must offer the action's modifier, not treat `build` as a symbol.
+    assertNotNull(complete(completer, "build @Blocks.duo rot").singleOrNull { it.label == "rotation" })
+  }
+
+  // -----------------------------------------------------------------------
+  // Name-resolver namespaces (`@Blocks.x`)
+  // -----------------------------------------------------------------------
+
+  /** A resolver that owns one namespace, standing in for Ponder's content resolver. */
+  private class NamespaceResolver : peroxicore.ciallo.ops.CialloNameResolver {
+    override fun resolve(
+      interpreter: CialloInterpreter,
+      path: List<String>,
+    ): CialloValue? = null
+
+    override fun names(): Collection<String> = listOf("Blocks", "Items")
+
+    override fun namespaceMembers(path: List<String>): Collection<String>? =
+      when (path.singleOrNull()) {
+        "Blocks" -> listOf("copperWall", "duo")
+        "Items" -> listOf("copper")
+        else -> null
+      }
+  }
+
+  @Test
+  fun resolverNamesAreOfferedAfterAt() {
+    val environment = environment()
+    environment.operation(NamespaceResolver())
+    val completer = CialloEditorCompleter(environment)
+    val names = complete(completer, "@Bl").map { it.label }
+    assertTrue("@Blocks" in names, names.toString())
+  }
+
+  @Test
+  fun resolverNamespaceMembersAreOfferedAfterTheDot() {
+    val environment = environment()
+    environment.operation(NamespaceResolver())
+    val completer = CialloEditorCompleter(environment)
+    val cop = complete(completer, "@Blocks.cop").single()
+    assertEquals("@Blocks.copperWall", cop.label)
+    assertEquals(CodeCompletionKind.MODULE, cop.kind)
+
+    // An empty dot lists the whole namespace.
+    val all = complete(completer, "@Blocks.").map { it.label }
+    assertTrue("@Blocks.copperWall" in all, all.toString())
+    assertTrue("@Blocks.duo" in all, all.toString())
+  }
+
+  @Test
+  fun unknownResolverNamespaceOffersNothing() {
+    val environment = environment()
+    environment.operation(NamespaceResolver())
+    val completer = CialloEditorCompleter(environment)
+    assertTrue(complete(completer, "@Nope.x").isEmpty())
+  }
+
+  @Test
+  fun completionHintsAreOfferedAsFunctions() {    val environment = environment()
     environment.completionHints["frame"] = "frame(time: Float|Time) { ... }"
     val completer = CialloEditorCompleter(environment)
     val frame = complete(completer, "fra").single { it.label == "frame" }

@@ -133,7 +133,10 @@ class TemplateApiProcessor(
         // A Unit-returning free function is a verb (it changes the world or the timeline), so a
         // scene body must record it; a value-returning one is a computation and runs immediately.
         val record = if (function.returnsUnit()) ", record = true" else ""
-        body.appendLine("    binder.free(\"$name\", listOf($list)$record) { _, args ->")
+        // The declared result type lets the editor complete `at(1, 3).` with the members of what
+        // `at` returns. Scalars and generics have no alias, so they are simply omitted.
+        val returns = cialloReturns(function)
+        body.appendLine("    binder.free(\"$name\", listOf($list)$record$returns) { _, args ->")
         body.appendLine("      scope.$name($args)")
         body.appendLine("    }")
         continue
@@ -144,13 +147,14 @@ class TemplateApiProcessor(
       // be typed in Ciallo, so the overload is skipped rather than emitted broken.
       if ((receiverType.declaration as? KSClassDeclaration)?.typeParameters?.isNotEmpty() == true) continue
       val receiver = "receiver as $receiverFqn${nullableMark(receiverType)}"
+      val returns = cialloReturns(function)
       if (function.hasAnnotation(Annotations.ToAction)) {
         body.appendLine(
           "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)) { _, receiver, args ->"
         )
       } else {
         body.appendLine(
-          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)) { _, receiver, args ->"
+          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$returns) { _, receiver, args ->"
         )
       }
       // Extension members must be called with the receiver on the left, unlike the Java facade
@@ -190,6 +194,24 @@ class TemplateApiProcessor(
     }
 
   private fun nullableMark(type: KSType): String = if (type.isMarkedNullable) "?" else ""
+
+  /**
+   * The `, returns = X::class.java` argument for a function whose result is an actionable host
+   * type, or `""` when the result is `Unit`, a scalar, a generic or an unknown type.
+   *
+   * Only a class the binder aliases is useful: the editor maps a returned class to an alias and
+   * completes that alias's members. Aliases are declared per template, so the check is "is this a
+   * non-generic class whose simple name is not scalar".
+   */
+  private fun cialloReturns(function: KSFunctionDeclaration): String {
+    val type = function.returnType?.resolve()?.let(::unwrapAlias) ?: return ""
+    if (type.isMarkedNullable) return ""
+    val declaration = type.declaration as? KSClassDeclaration ?: return ""
+    if (declaration.typeParameters.isNotEmpty()) return ""
+    val fqn = declaration.qualifiedName?.asString() ?: return ""
+    if (isScalar(fqn) || fqn.startsWith("kotlin.") || fqn == "kotlin.Unit") return ""
+    return ", returns = $fqn::class.java"
+  }
 
   private fun unwrapAlias(type: KSType): KSType {
     var current = type
