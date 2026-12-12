@@ -183,7 +183,7 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     flags: Byte = WorldLabel.flagOutline,
   ) {
     if (jump) return
-    PonderUI.showLabel(
+    PonderCore.ui.showLabel(
       text(info),
       duration,
       x,

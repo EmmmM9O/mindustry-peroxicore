@@ -13,12 +13,15 @@ import mindustry.*
 import mindustry.gen.*
 import mindustry.ui.*
 
+import peroxicore.scene.*
+
 class DebugTools : FloatingTable() {
   var visibleC = false
   val visButton: ImageButton
   val codeButton: ImageButton
   val codeSettingsButton: ImageButton
   val keyboardButton: ImageButton
+  val highlightButton: ImageButton
   val contentTable: Table
   lateinit var buttonsBar: Table
   val defSize = 48f
@@ -66,11 +69,29 @@ class DebugTools : FloatingTable() {
       if (keyboardButton.isChecked) keyboardTable.show() else keyboardTable.hide()
     }
 
+    // 高亮自测：点一下就把按钮行高亮一次，用来在游戏里看闪烁 + 淡出的效果。
+    highlightButton = ImageButton(Icon.starSmall, Styles.cleari)
+    highlightButton.clicked {
+      val scene = Core.scene as? POCScene
+      if (scene == null) {
+        Log.warn("[DebugTools] Core.scene 不是 POCScene：@", Core.scene?.javaClass)
+      } else {
+        val target = buttonsBar
+        scene.highlight(target)
+        // 自查用：同时打自身尺寸、舞台矩形和屏幕矩形，三者能互相核对。
+        val stage = ElementBounds.stageBounds(target, Tmp.r3)
+        val screen = ElementBounds.screenBounds(target, Tmp.r1)
+        Log.info(
+          "[DebugTools] x=@ y=@ w=@ h=@ stage=@ screen=@",
+          target.x, target.y, target.width, target.height, stage, screen
+        )
+      }
+    }
+
     contentTable = Table(Styles.black6).apply {}
     contentTable.visible = visibleC
 
     table { table ->
-        table.table().row()
         table
           .table { buttons ->
             buttonsBar = buttons
@@ -79,10 +100,10 @@ class DebugTools : FloatingTable() {
             buttons.add(codeButton).size(defSize)
             buttons.add(codeSettingsButton).size(defSize)
             buttons.add(keyboardButton).size(defSize)
+            buttons.add(highlightButton).size(defSize)
           }
           .height(defSize)
           .center()
-        table.table().row()
       }
       .uniformX()
       .uniformY()
@@ -93,6 +114,9 @@ class DebugTools : FloatingTable() {
 
     add(contentTable).width(400f).height(400f)
     Core.scene.add(this)
+    // 直接挂在 root 下的表格没有父布局给它设尺寸，width/height 会一直是 0：
+    // 必须先 pack()，否则 clampToParent、savePosition 和 ElementBounds 都量不到真实范围。
+    pack()
     loadPosition()
   }
 

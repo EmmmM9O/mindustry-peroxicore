@@ -17,6 +17,7 @@ import arc.util.*
 import arc.util.pooling.*
 import arc.util.pooling.Pool.*
 import arc.util.viewport.*
+import mindustry.graphics.*
 import peroxicore.util.reflect.*
 
 /** [SceneHook] 能收到的输入类型。 */
@@ -120,6 +121,7 @@ class POCScene : Scene{
   private val touchFocuses = SnapshotSeq<TouchFocus>(true, 4, TouchFocus::class.java)
   /** 输入/更新扩展点，见 [SceneHook]。回调过程中允许增删（遍历用快照副本）。 */
   private val hooks = Seq<SceneHook>()
+  private val highlights = Seq<ElementHighlight>()
 
   private var viewportC: Viewport = object : ScreenViewport(){
     override fun calculateScissors(batchTransform: Mat, area: Rect, scissor: Rect){
@@ -161,6 +163,45 @@ class POCScene : Scene{
 
   /** 移除扩展点。 */
   fun removeHook(hook: SceneHook): Boolean = hooks.remove(hook, true)
+
+  /**
+   * 给 [element] 加一次提醒式高亮：立即亮起，保持 [hold] 秒后在 [fade] 秒内淡出。
+   *
+   * 同一个元素重复调用只刷新计时，不会叠加出多份。高亮由本场景在 [act] 里推进、在 [draw]
+   * 的最后统一渲染，所以即使元素被后来的 UI 盖住也能看见。
+   */
+  @JvmOverloads
+  fun highlight(
+    element: Element,
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    thickness: Float = 2f,
+    interp: Interp = Interp.smooth,
+  ): ElementHighlight{
+    val existing = findHighlight(element)
+    if(existing != null){
+      existing.elapsed = 0f
+      existing.color.set(color)
+      existing.hold = hold
+      existing.fade = fade
+      existing.thickness = thickness
+      existing.interp = interp
+      return existing
+    }
+    return ElementHighlight(element, Color(color), thickness, hold, fade, interp).also(highlights::add)
+  }
+
+  /** 正在高亮的 [element]，没有则返回 null。 */
+  fun findHighlight(element: Element): ElementHighlight? = highlights.find { it.element === element }
+
+  /** 提前结束某个元素的高亮（立刻消失，不播完淡出）。 */
+  fun clearHighlight(element: Element): Boolean = highlights.remove { it.element === element }
+
+  /** 结束所有高亮。 */
+  fun clearHighlights(){
+    highlights.clear()
+  }
 
   /**
    * 把一次输入分发包进 hook 环境。
@@ -266,12 +307,40 @@ class POCScene : Scene{
     val camera = getCamera()
     camera.update()
 
-    if(!root.visible) return
+    if(root.visible){
+      Draw.proj(camera)
+      root.draw()
+      Draw.flush()
+    }
 
-    Draw.proj(camera)
-
-    root.draw()
+    // 统一在最后画：高亮是舞台空间的框，理应压在所有界面元素之上。
+    // 注意这里不重置投影——`root.draw()` 之后批次仍是场景的舞台投影，正好直接拿来用。
+    drawHighlights()
     Draw.flush()
+  }
+
+  /** 推进所有高亮并丢掉已播完的；每帧一次。 */
+  private fun updateHighlights(delta: Float){
+    if(highlights.isEmpty) return
+    for(i in highlights.size - 1 downTo 0){
+      val highlight = highlights[i]
+      highlight.update(delta)
+      if(highlight.finished) highlights.remove(i)
+    }
+  }
+
+  /**
+   * 在 UI 之上统一渲染高亮。
+   *
+   * `UI.update` 里先 `act` 再 `draw`，所以这里是全场景的最后一步：批次投影仍是舞台坐标、
+   * 变换已由 `root.draw()` 归位，可以直接按舞台坐标描框，框总能盖在其他界面元素之上。
+   * 元素若已被移出场景就跳过，不影响自己的计时。
+   */
+  private fun drawHighlights(){
+    if(highlights.isEmpty) return
+    for(i in 0 until highlights.size){
+      highlights[i].draw()
+    }
   }
 
   override fun act(){
@@ -326,6 +395,7 @@ class POCScene : Scene{
     }
 
     root.act(delta)
+    updateHighlights(delta)
   }
 
   override fun find(name: String): Element?{

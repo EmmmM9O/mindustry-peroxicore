@@ -267,6 +267,57 @@ class CialloEditorCompleterTest {
     assertTrue("@never.local" in complete(completer, "@never.loc").map { it.label })
   }
 
+  // -----------------------------------------------------------------------
+  // Buffer-declared variables
+  // -----------------------------------------------------------------------
+
+  @Test
+  fun completesVariablesDeclaredEarlierInTheBuffer() {
+    val completer = CialloEditorCompleter(environment())
+    // The editor never runs the script, so `@xy` only exists in the text.
+    val source = "@xy local 3\n@xy"
+    val result = completer.complete(source, source.length)
+    assertTrue(result.any { it.label == "@xy" }, result.map { it.label }.toString())
+    assertEquals(CodeCompletionKind.VARIABLE, result.single { it.label == "@xy" }.kind)
+  }
+
+  @Test
+  fun completesVariablesDeclaredBelowTheCaret() {
+    val completer = CialloEditorCompleter(environment())
+    val source = "@xy\n@xy mount 1"
+    assertTrue(completer.complete(source, 3).any { it.label == "@xy" })
+  }
+
+  @Test
+  fun completesVariablesDeclaredWithMountAndSet() {
+    val completer = CialloEditorCompleter(environment())
+    assertTrue(completer.complete("@a mount 1\n@a", 12).any { it.label == "@a" })
+    assertTrue(completer.complete("@b set 2\n@b", 10).any { it.label == "@b" })
+  }
+
+  @Test
+  fun completesBareNamesDeclaredWithLocal() {
+    val completer = CialloEditorCompleter(environment())
+    // `xy local 1` (no `@`) declares `xy` too.
+    assertTrue(completer.complete("xy local 1\nxy", 12).any { it.label == "xy" })
+  }
+
+  @Test
+  fun ignoresDeclarationsInsideCommentsAndStrings() {
+    val completer = CialloEditorCompleter(environment())
+    // `zz` is not defined anywhere else, so an empty result proves the scan skipped these.
+    assertTrue(completer.complete("// @zz local 1\n@zz", 18).isEmpty())
+    assertTrue(completer.complete("\"@zz local 1\"\n@zz", 16).isEmpty())
+    assertTrue(completer.complete("/* @zz local 1 */\n@zz", 20).isEmpty())
+  }
+
+  @Test
+  fun dottedPathsAreNotDeclarations() {
+    val completer = CialloEditorCompleter(environment())
+    // `@namespace.local 1` is a member call, so it must not declare `namespace`.
+    assertTrue(completer.complete("@namespace.local 1\n@namespace", 26).isEmpty())
+  }
+
   @Test
   fun spaceSeparatedMembersDoNotSwallowActionModifiers() {
     val environment = environment()

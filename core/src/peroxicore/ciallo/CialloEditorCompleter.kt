@@ -22,6 +22,10 @@ import peroxicore.ui.*
  * Completion is member-aware: `obj.` and `@obj.` list that value's members, `@` lists symbols and
  * globals, and everything else lists free names. Candidates are ranked by
  * [CodeCompletionMatcher], so the popup opens with the best match highlighted.
+ *
+ * Variables declared in the buffer (`@x local 1`, `@y mount v`, `foo local v`) are completed too:
+ * the editor never runs the script, so the environment's scopes cannot know about them. They are
+ * scanned from the source text on demand — see [bufferDeclarations].
  */
 class CialloEditorCompleter @JvmOverloads constructor(
   private val environment: CialloEnvironment,
@@ -80,6 +84,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
     // Host free functions and the scope's own bindings.
     addHostFunctions(offers, start, caret, at, raw)
     addScopeNames(offers, start, caret, at, raw)
+    addBufferDeclarations(offers, start, caret, at, raw, text)
     addCompletionHints(offers, start, caret, at, raw)
     addHostActionModifiers(offers, linePrefix, start, caret, at, raw)
     // Snippets, only while typing a bare name.
@@ -87,6 +92,121 @@ class CialloEditorCompleter @JvmOverloads constructor(
 
     if (offers.isEmpty()) return emptyList()
     return rank(offers.values.toList(), word)
+  }
+
+  /**
+   * Offers variables the buffer itself declares.
+   *
+   * The editor never executes the script, so `@x local 1` never reaches [scope]; without this the
+   * next line's `@x` would have nothing to complete to. Only the three declaration forms are
+   * recognised, and only as `@name <op> …` / `name <op> …` at a statement head:
+   *
+   * - `name local value` and `@name local value`;
+   * - `name mount value` / `@name mount value`;
+   * - `name set value` / `@name set value` (an existing variable, still worth listing).
+   *
+   * The scan is lexical and forgiving (comments and strings are skipped), so a partially typed
+   * declaration earlier in the file still contributes its name.
+   */
+  private fun addBufferDeclarations(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    raw: String,
+    text: String,
+  ) {
+    for (name in declaredNames(text)) {
+      if (!name.startsWith(raw)) continue
+      val label = (if (at) "@" else "") + name
+      offers.putIfAbsent(
+        label,
+        CodeCompletion(
+          text = label,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = "local",
+          kind = CodeCompletionKind.VARIABLE,
+        ),
+      )
+    }
+  }
+
+  /**
+   * Names declared with `local` / `mount` / `set` anywhere in [source], in source order.
+   *
+   * The whole file is scanned, not just the text before the caret: while editing, a declaration
+   * often sits below the line being typed, and offering it is more useful than hiding it. This is
+   * completion, not validation — the interpreter still runs top to bottom.
+   */
+  private fun declaredNames(source: String): LinkedHashSet<String> {
+    val names = LinkedHashSet<String>()
+    var index = 0
+    while (index < source.length) {
+      val ch = source[index]
+      when {
+        // Skip line comments and block comments as wholes.
+        ch == '/' && index + 1 < source.length && source[index + 1] == '/' -> {
+          index = source.indexOf('\n', index).let { if (it < 0) source.length else it + 1 }
+          continue
+        }
+        ch == '/' && index + 1 < source.length && source[index + 1] == '*' -> {
+          val end = source.indexOf("*/", index + 2)
+          index = if (end < 0) source.length else end + 2
+          continue
+        }
+        // Skip string literals; a declaration inside one is not a declaration.
+        ch == '"' -> {
+          index = skipString(source, index)
+          continue
+        }
+        ch == '@' || isIdentifierStart(ch) -> {
+          val nameStart = if (ch == '@') index + 1 else index
+          var nameEnd = nameStart
+          while (nameEnd < source.length && isIdentifierChar(source[nameEnd])) nameEnd++
+          if (nameEnd == nameStart || nameEnd >= source.length) {
+            index = nameEnd.coerceAtLeast(index + 1)
+            continue
+          }
+          val name = source.substring(nameStart, nameEnd)
+          // A dotted path is a member access, not a declaration head.
+          var after = nameEnd
+          while (after < source.length && (source[after] == ' ' || source[after] == '\t')) after++
+          if (after < source.length && source[after] == '.') {
+            index = after + 1
+            continue
+          }
+          val op = if (after < source.length) readIdentifier(source, after) else ""
+          if (op in CialloScope.reserved) names += name
+          index = nameEnd
+          continue
+        }
+        else -> index++
+      }
+    }
+    return names
+  }
+
+  private fun isIdentifierStart(ch: Char): Boolean = ch.isLetter() || ch == '_'
+
+  private fun readIdentifier(source: String, from: Int): String {
+    var end = from
+    while (end < source.length && isIdentifierChar(source[end])) end++
+    return source.substring(from, end)
+  }
+
+  /** Index just past the string literal that starts at [start] (a `"`), honouring escapes. */
+  private fun skipString(source: String, start: Int): Int {
+    var index = start + 1
+    while (index < source.length) {
+      when (source[index]) {
+        '\\' -> index += 2
+        '"' -> return index + 1
+        '\n' -> return index // unterminated; stop at the line end
+        else -> index++
+      }
+    }
+    return source.length
   }
 
   /** A member completion request: the receiver text before the dot and the partial member name. */

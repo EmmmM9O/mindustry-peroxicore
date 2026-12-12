@@ -80,6 +80,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   var sceneEnd = false
   var rendering = false
   var renderer: PonderRenderer = OriginPonderRenderer()
+  var ui: PonderUI = DefaultPonderUI()
   override var input: PonderInput = DefaultPonderInput()
   override var tiles: Tiles = Vars.world.tiles
   override var currentTick = 0f
@@ -187,7 +188,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     Draw.flush()
     PonderGroups.clear()
     reloadTasks()
-    PonderUI.reload()
+    PonderCore.ui.reload()
     renderer.beforeWorld()
     input.beforeWorld()
     Vars.world.isGenerating = true
@@ -242,7 +243,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     ponder = PonderDialog()
     PonderRegistry.load()
     loadCialloScripts()
-    PonderUI.load()
+    ui.load()
     Events.fire(PonderTrigger.load)
     Time.run(1f) {
 //      PonderRegistry.show(Blocks.electrolyzer)

@@ -1,165 +1,45 @@
 package peroxicore.ponder.ui
 
-import arc.*
 import arc.scene.*
-import arc.scene.ui.layout.*
-import arc.struct.*
-import mindustry.*
-import mindustry.game.EventType.*
 import mindustry.gen.*
-import mindustry.ui.*
-import mindustry.ui.fragments.*
-import mindustry.world.*
-import peroxicore.ponder.*
-import peroxicore.ponder.api.*
 import peroxicore.scene.*
-import universe.util.reflect.*
 
 /**
- * Ponder 的界面层。
+ * Ponder 的界面层抽象。
  *
- * 不再自建 [Scene]、不再替换 [Core.scene]：Ponder 的 UI 就挂在全局 [POCScene] 上，
- * 输入期间需要的演示环境（`Vars.world`、`Vars.state`、单位等）由 [SceneHook] 在分发前后包住，
- * 因此 touch focus、焦点、样式、布局都只有一份，不会和正常 UI 互相打架。
+ * 实现负责把 Ponder 的 UI 挂到全局 [POCScene] 上（而不是自建 [Scene] 或替换 [arc.Core.scene]），
+ * 并提供演示世界里的文字标注与方块面板里的 Ponder 入口。
  */
-object PonderUI {
-  val labels = Seq<WorldLabel?>()
-  val freeLabels = IntQueue()
-
+interface PonderUI{
   /**
    * Ponder 的输入环境钩子。
    *
-   * 只在演示界面显示时生效；[beforeInput] / [afterInput] 成对切换演示环境并覆盖整个输入分发过程，
-   * 于是对话框、时间轴等界面元素在处理事件时看到的就是演示世界。
+   * 实现可以在里面按需包住输入分发（例如切换 `Vars.world` / `Vars.state` 到演示环境），
+   * 由 [load] 注册到全局场景上。
    */
-  val hook: SceneHook =
-    object : SceneHook {
-      private var applied = false
+  val hook: SceneHook
 
-      override fun isActive(): Boolean = PonderCore.displaying
-
-      override fun beforeInput(kind: SceneInputKind): Boolean {
-        applied = !PonderCore.ponderEnv
-        if (applied) PonderCore.begin()
-        return true
-      }
-
-      override fun afterInput(kind: SceneInputKind) {
-        // `end()` 没有重入保护：期间若已被 endScene 等逻辑退出，就不要再还原一次旧状态。
-        if (applied && PonderCore.ponderEnv) PonderCore.end()
-        applied = false
-      }
-    }
-
-  //  lateinit var ponderingIcon: TextureRegion
-  init {
-    Events.run(Trigger.draw) {
-      /*
-      if (PonderCore.rendering) return@run
-      Groups.player.each { player ->
-        val unit = player.unit()
-        if (unit == null) return@each
-
-        if (player.pondering) {
-          Draw.z(Layer.playerName)
-          Draw.rect(ponderingIcon, unit.x + 4f, unit.y + 4f, 12f, 12f)
-          Draw.reset()
-        }
-      }*/
-    }
-  }
-
+  /** 在世界坐标 [worldx] / [worldy] 处创建一个标注，返回可继续修改的实例。 */
   fun showLabel(
     info: String,
     duration: Float,
     worldx: Float,
     worldy: Float,
     flags: Byte,
-  ): WorldLabel =
-    WorldLabel.create().apply {
-      val id =
-        if (freeLabels.isEmpty) {
-          labels.add(this).size - 1
-        } else {
-          freeLabels.removeFirst().also {
-            labels.set(it, this)
-          }
-        }
+  ): WorldLabel
 
-      this.id = Int.MIN_VALUE
-      this.x = worldx
-      this.y = worldy
-      text = info
-      this.flags = flags
-      this.duration = if (duration == Float.MAX_VALUE) -1f else duration
-      if (this.duration >= 0 && expired == null) {
-        expired = {
-          removeLabel(id)
-        }
-      }
-      add()
-    }
+  /** 释放一个标注；[id] 是 [WorldLabel.id] 被分配到的内部槽位。 */
+  fun removeLabel(id: Int)
 
-  fun removeLabel(id: Int) {
-    labels.set(id, null)
-    freeLabels.addLast(id)
-  }
+  /** 清空所有标注并释放槽位。 */
+  fun clearLabel()
 
-  fun clearLabel() {
-    labels.clear()
-    freeLabels.clear()
-  }
+  /** 演示场景切换时调用，清掉上一场留下的标注。 */
+  fun reload()
 
-  fun reload() {
-    clearLabel()
-  }
+  /** 挂接全局 UI：安装场景钩子，并给方块面板加上 Ponder 入口。 */
+  fun load()
 
-  var PlacementFragment.topTable: Table by accessField("topTable")
-  var PlacementFragment.toggler: Table by accessField("toggler")
-  var PlacementFragment.menuHoverBlock: Block? by accessField("menuHoverBlock")
-  var Element.update_: Runnable? by accessField("update")
-  var Table.sizeInvalid by accessBoolean("sizeInvalid")
-  var Element.needsLayout by accessBoolean("needsLayout")
-  var lastTogger: Table? = null
-
-  fun load() {
-    // 全局场景已由 POCScene 接管（幂等），Ponder 只是往上面挂一个输入环境钩子。
-    POCScene.install().addHook(hook)
-    //    ponderingIcon = IFiles.getModAtlas("pondering")
-    val frag = Vars.ui.hudfrag.blockfrag
-    val tab = frag.toggler.parent
-    val ori = tab.update_
-    tab.update {
-      ori?.run()
-      if (lastTogger == frag.toggler) return@update
-      lastTogger = frag.toggler
-      rebuild()
-    }
-  }
-
-  fun rebuild() {
-    val frag = Vars.ui.hudfrag.blockfrag
-    val tab = frag.topTable.cells.first().get() as Table
-    val ori = tab.update_
-    tab.update {
-      val last = tab.cells.firstOpt()?.get()
-      ori?.run()
-      if (tab.cells.firstOpt()?.get() === last) return@update
-      val content = frag.menuHoverBlock ?: Vars.control.input.block ?: return@update
-      if (!PonderRegistry.has(content)) return@update
-      tab.find<Element>("blockinfo")?.let {
-        val header = it.parent as Table
-        header.removeChild(it)
-        header
-          .button("W", Styles.flatBordert) {
-            PonderRegistry.show(content)
-          }
-          .size(8 * 5f)
-          .padTop(-5f)
-          .padRight(5f)
-          .right()
-        header.add(it).size(8 * 5f).padTop(-5f).padLeft(5f).padRight(-5f).right()
-      }
-    }
-  }
+  /** 重建方块面板里的 Ponder 入口。 */
+  fun rebuild()
 }
