@@ -886,8 +886,8 @@ open class PCodeArea @JvmOverloads constructor(
    * Draws the scrollbar and its knob.
    *
    * The editor scrolls by whole lines ([firstLineShowing]), so the knob position maps that offset
-   * onto the track. Dragging is handled in [handleScrollBarDrag], which the input listener calls
-   * from `touchDragged`.
+   * onto the track. Note the y axis grows upward while scrolling grows downward, so both the knob
+   * position and the drag mapping are inverted: line 0 sits at the *top* of the track.
    */
   protected fun drawScrollBar() {
     if (!scrollBar) return
@@ -902,7 +902,9 @@ open class PCodeArea @JvmOverloads constructor(
     val trackLeft = x + width - (currentBackground()?.rightWidth ?: 0f) - scrollBarWidth
     val knobHeight = (trackHeight * visible / total).coerceAtLeast(Scl.scl(24f))
     val maxScroll = (total - visible).coerceAtLeast(1)
-    val knobY = trackBottom + (trackHeight - knobHeight) * (firstLineShowing.toFloat() / maxScroll)
+    // fraction 0 == top of the document, drawn at the top of the track.
+    val fraction = (firstLineShowing.toFloat() / maxScroll).coerceIn(0f, 1f)
+    val knobY = trackBottom + (trackHeight - knobHeight) * (1f - fraction)
 
     Draw.color(language.palette.comment ?: Color.gray)
     Draw.alpha(Draw.getColor().a * 0.15f * parentAlpha)
@@ -929,15 +931,16 @@ open class PCodeArea @JvmOverloads constructor(
     return true
   }
 
-  /** Maps a touch y (local coordinates) onto the first visible line. */
+  /** Maps a touch y (local coordinates) onto the first visible line, top = line 0. */
   private fun scrollToTouchY(touchY: Float) {
     val trackBottom = scrollTrackBottom() - y
     val trackHeight = scrollTrackHeight()
     if (trackHeight <= 0f) return
-    val ratio = ((touchY - trackBottom) / trackHeight).coerceIn(0f, 1f)
+    // Local y grows upward; flip so 0 is the top.
+    val fromTop = 1f - ((touchY - trackBottom) / trackHeight).coerceIn(0f, 1f)
     val visible = linesShowing
     val maxFirst = (visibleLineCount - visible).coerceAtLeast(0)
-    firstLineShowing = (ratio * maxFirst).toInt().coerceIn(0, maxFirst)
+    firstLineShowing = (fromTop * maxFirst).toInt().coerceIn(0, maxFirst)
   }
 
   /** One faint vertical guide per indent level, for visible lines only. */
@@ -1175,13 +1178,17 @@ open class PCodeArea @JvmOverloads constructor(
    *
    * The arc renderer keeps using `TextArea`'s glyph-position table; a shaping renderer answers
    * from its own layout, which is the only correct source once ligatures change glyph counts.
+   *
+   * `TextAreaListener.setCursorPosition` already subtracted the background's left padding before
+   * calling this, so only the gutter is removed here — subtracting `leftWidth` again shifted every
+   * click right by one padding width.
    */
   override fun letterUnderCursor(x: Float): Int {
     val r = renderer
     val layout = codeLayout
     if (r is ArcCodeTextRenderer || layout == null) return super.letterUnderCursor(x - gutterWidth)
 
-    val localX = x - (currentBackground()?.leftWidth ?: 0f) - gutterWidth
+    val localX = x - gutterWidth
     val column = r.columnAtX(layout, cursorLine, localX)
     return (lineStart(cursorLine) + column).coerceIn(0, text.length)
   }

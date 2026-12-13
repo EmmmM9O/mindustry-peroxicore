@@ -460,26 +460,30 @@ class DebugTools : FloatingTable() {
         row.table { pad ->
           pad.defaults().size(keySize)
 
-          fun key(code: KeyCode, label: String) =
+          // Arrows are icon buttons: the UI font has no ↑↓←→ glyphs, so drawing them as text
+          // produced blank cells.
+          fun arrow(icon: Drawable, code: KeyCode) =
+            pad.button(icon, Styles.cleari) { codeArea.pressKey(code) }
+          fun textKey(code: KeyCode, label: String) =
             pad.button(label, Styles.flatt) { codeArea.pressKey(code) }
           fun blank() = pad.add()
 
           // Row 1: [blank] ↑ ⌫
           blank()
-          key(KeyCode.up, "↑")
-          key(KeyCode.backspace, "⌫")
+          arrow(Icon.up, KeyCode.up)
+          textKey(KeyCode.backspace, "⌫")
           pad.row()
 
           // Row 2: ← ↓ →  (the WASD cross)
-          key(KeyCode.left, "←")
-          key(KeyCode.down, "↓")
-          key(KeyCode.right, "→")
+          arrow(Icon.left, KeyCode.left)
+          arrow(Icon.down, KeyCode.down)
+          arrow(Icon.right, KeyCode.right)
           pad.row()
 
           // Row 3: [blank] [blank] Del
           blank()
           blank()
-          key(KeyCode.forwardDel, "Del")
+          textKey(KeyCode.forwardDel, "Del")
         }
       }
 

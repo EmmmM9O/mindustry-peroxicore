@@ -8,6 +8,7 @@ import peroxicore.ciallo.value.*
 import peroxicore.ponder.api.*
 import peroxicore.ponder.api.dsl.*
 import peroxicore.ponder.scene.*
+import peroxicore.scene.*
 
 /**
  * Entry point for Ponder scenes written in Ciallo.
@@ -50,6 +51,8 @@ object CialloPonder {
   fun install(environment: CialloEnvironment) {
     if (!installed.add(environment)) return
     environment.operation(CialloPonderResolver())
+    // `ui("next").click()` returns an Element; its children/icon/text lookups come from here.
+    CialloElementQueries.install(environment)
     // World actions and timeline functions are discovered at runtime; list the ones an editor
     // should complete even before any scene has been defined against this environment.
     environment.completionHints.putAll(SCENE_HINTS)
