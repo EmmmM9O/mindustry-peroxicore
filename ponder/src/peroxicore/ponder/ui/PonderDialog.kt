@@ -290,28 +290,40 @@ open class PonderDialog :
       }
       .size(marginSize)
       .get()
-      .resizeImage(marginSize)
+      .apply {
+        name = "previous"
+        resizeImage(marginSize)
+      }
     bar
       .button(Icon.right, style1) {
         PonderCore.next()
       }
       .size(marginSize)
       .get()
-      .resizeImage(marginSize)
+      .apply {
+        name = "next"
+        resizeImage(marginSize)
+      }
     bar
       .button(Icon.refresh, style1) {
         PonderCore.restart()
       }
       .size(marginSize)
       .get()
-      .resizeImage(marginSize)
+      .apply {
+        name = "restart"
+        resizeImage(marginSize)
+      }
     bar
       .button(Icon.info, style1) {
         PonderCore.scene?.info()
       }
       .size(marginSize)
       .get()
-      .resizeImage(marginSize)
+      .apply {
+        name = "info"
+        resizeImage(marginSize)
+      }
   }
   val drawable = TextureRegionDrawable(TextureRegion())
   val image = Image(drawable).apply {
@@ -461,7 +473,11 @@ open class PonderDialog :
       .left()
       .size(marginSize)
       .get()
-      .resizeImage(marginSize)
+      .apply {
+        name = "exit"
+        resizeImage(marginSize)
+      }
+    timelineBar.name = "timeline"
     buttons.add(timelineBar).height(marginSize).growX().marginLeft(30f).marginRight(30f)
     buttons.add(rightBar).right()
   }

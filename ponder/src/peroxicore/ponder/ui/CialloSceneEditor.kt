@@ -119,7 +119,7 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
   /** Set when Ctrl+Enter ran the scene, so the matching `keyTyped('\n')` is dropped. */
   private var suppressNewline = false
 
-  /** Parses the buffer, records the scene, then shows it. Failures are reported, never thrown. */
+  /** Parses the buffer, records the scene, then shows it. Failures are logged, never thrown. */
   fun runScript() {
     val source = codeArea.text
     if (source.isBlank()) {
@@ -135,17 +135,32 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
         hide()
         PonderRegistry.show(scene.content)
       }
-    } catch (e: CialloSyntaxException) {
-      showError("语法错误", e.message ?: "无法解析脚本")
-    } catch (e: CialloRuntimeException) {
-      showError("运行错误", e.message ?: "脚本执行失败")
     } catch (e: Throwable) {
-      Vars.ui.showException("场景生成失败", e)
+      reportFailure(e)
     }
   }
 
-  private fun showError(title: String, message: String) {
-    Vars.ui.showErrorMessage("$title：$message")
+  /**
+   * Reports a failed run without taking the game down.
+   *
+   * Ciallo syntax/runtime errors carry their source location, so their message is the useful
+   * part; anything else keeps its stack trace. Both go to the log, and a short toast tells the
+   * user which line failed — no modal exception dialog, which used to freeze the game on a typo.
+   */
+  private fun reportFailure(error: Throwable) {
+    val label =
+      when (error) {
+        is CialloSyntaxException -> "语法错误"
+        is CialloRuntimeException -> "运行错误"
+        else -> "场景生成失败"
+      }
+    val detail = error.message ?: error.toString()
+    if (error is CialloException) {
+      Log.err("[Ciallo] @: @", label, detail)
+    } else {
+      Log.err("[Ciallo] @", label, error)
+    }
+    Vars.ui.showErrorMessage("$label：$detail")
   }
 
   /** Writes the buffer to a `.ciallo` file, named after the scene target when possible. */

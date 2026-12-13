@@ -14,7 +14,7 @@ import kotlin.test.*
 class CialloSceneScriptTest {
   /** Gradle runs tests with the module directory as the working directory. */
   private fun demo(): String {
-    val file = java.io.File("assets/scripts/demo.ciallo")
+    val file = java.io.File("assets/ponder/demo.ciallo")
     assertTrue(file.isFile, "missing ${file.absolutePath}")
     return file.readText()
   }

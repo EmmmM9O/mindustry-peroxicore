@@ -4,9 +4,13 @@ package peroxicore.ponder.api.template
 
 import arc.*
 import arc.graphics.*
+import arc.input.*
 import arc.math.geom.Point2
 import arc.math.geom.Rect
 import arc.math.geom.Vec2
+import arc.scene.*
+import arc.scene.ui.*
+import arc.scene.ui.layout.*
 import arc.util.*
 import mindustry.*
 import mindustry.content.*
@@ -22,6 +26,7 @@ import peroxicore.ponder.*
 import peroxicore.ponder.api.dsl.*
 import peroxicore.ponder.scene.*
 import peroxicore.ponder.ui.*
+import peroxicore.scene.*
 
 @ApiTemplate(
   targetPackage = "peroxicore.ponder.api.dsl",
@@ -420,9 +425,8 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   }
 
   @ToAction
-  fun Point.showConfig() {
+  fun Point.showConfig(): Table =
     input.showConfig(tiles.get(x, y).build)
-  }
 
   fun Building.showConfig() {
     input.showConfig(this)
@@ -454,5 +458,70 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     task(1f) {
       if(func()) speed(origin)
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // UI 演示：高亮 / 模拟点击 / 模拟拖动
+  //
+  // 成员形式挂在 arc 的控件类型上，脚本里直接写 `ui("next").click()`。
+  // `ui(name)` 按 PonderDialog 给控件设置的 name 查找：timeline / previous / next / restart /
+  // info / exit。它们都是 Unit 返回值的动作，脚本里的调用会被记录、播放到对应时刻再执行。
+  // ---------------------------------------------------------------------------------------------
+
+  /** 对话框里名为 [name] 的控件，见 [PonderCore.findUi]。 */
+  fun ui(name: String): Element? = PonderCore.findUi(name)
+
+  /** 把自己闪一下；纯视觉，跳到标记的快速播放阶段不触发。 */
+  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f"])
+  fun Element.highlight(
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+  ) {
+    if (jump) return
+    (Core.scene as? POCScene)?.highlight(this, color, hold, fade)
+  }
+
+  /** 在自己的中心模拟一次点击。 */
+  @ToAction
+  fun Element.click() {
+    if (jump) return
+    ElementInteraction.click(this)
+  }
+
+  /** 在自己的局部坐标 ([x], [y]) 处模拟一次点击（时间轴刻度、长条上的分区等）。 */
+  @ToAction(defaults = ["0f", "0f"])
+  fun Element.clickAt(
+    x: Float = 0f,
+    y: Float = 0f,
+  ) {
+    if (jump) return
+    ElementInteraction.clickAt(this, x, y)
+  }
+
+  /**
+   * 在自己身上模拟一次拖动：从局部坐标 ([fromX], [fromY]) 按下，分 [steps] 步移到
+   * ([toX], [toY]) 后松开。
+   */
+  @ToAction(defaults = ["0f", "0f", "0f", "0f", "1"])
+  fun Element.drag(
+    fromX: Float = 0f,
+    fromY: Float = 0f,
+    toX: Float = 0f,
+    toY: Float = 0f,
+    steps: Int = 1,
+  ) {
+    if (jump) return
+    ElementInteraction.drag(this, fromX, fromY, toX, toY, steps)
+  }
+
+  /** 把自己这个滑块拖到 [percent]（0..1）。 */
+  @ToAction(defaults = ["0f", "1"])
+  fun Slider.slideTo(
+    percent: Float = 0f,
+    steps: Int = 1,
+  ) {
+    if (jump) return
+    ElementInteraction.slide(this, percent, steps)
   }
 }

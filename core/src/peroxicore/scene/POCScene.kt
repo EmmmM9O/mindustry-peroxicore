@@ -11,8 +11,7 @@ import arc.scene.*
 import arc.scene.event.*
 import arc.scene.style.*
 import arc.scene.ui.*
-import arc.scene.ui.layout.*
-import arc.struct.*
+import arc.scene.ui.layout.*import arc.struct.*
 import arc.util.*
 import arc.util.pooling.*
 import arc.util.pooling.Pool.*
@@ -202,6 +201,31 @@ class POCScene : Scene{
   fun clearHighlights(){
     highlights.clear()
   }
+
+  /**
+   * 模拟点击 [element]，走真实输入链路（见 [ElementInteraction.click]）。
+   *
+   * @return 事件被处理（或在无法命中时退回了 `fireClick`）。
+   */
+  @JvmOverloads
+  fun click(
+    element: Element,
+    button: KeyCode = KeyCode.mouseLeft,
+    pointer: Int = ElementInteraction.DEFAULT_POINTER,
+  ): Boolean = ElementInteraction.click(element, button, pointer)
+
+  /**
+   * 模拟把 [slider] 拖到 [percent]（0..1），见 [ElementInteraction.slide]。
+   *
+   * @return 值是否发生了变化。
+   */
+  @JvmOverloads
+  fun slide(
+    slider: Slider,
+    percent: Float,
+    steps: Int = 1,
+    pointer: Int = ElementInteraction.DEFAULT_POINTER,
+  ): Boolean = ElementInteraction.slide(slider, percent, steps, pointer)
 
   /**
    * 把一次输入分发包进 hook 环境。

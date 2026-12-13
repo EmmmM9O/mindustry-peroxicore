@@ -51,9 +51,15 @@ class CialloEngine(
    * Hosts that execute a script against a block-scoped surface (Ponder scenes define their
    * timeline functions in a [peroxicore.ciallo.host.CialloNatives] backing) parse once and run
    * here; blocks the program creates keep [scope] as their closure, so they can be replayed later.
+   *
+   * @param globalScope the scope `mount` writes into and lookups fall back to. Defaults to the
+   *   environment's global scope; pass [CialloScope.isolated] to keep one round's mounts private.
    */
-  fun executeInScope(program: CialloParser.ProgramContext, scope: CialloScope): CialloValue =
-    CialloInterpreter(environment, globalScope).executeInScope(program, scope)
+  fun executeInScope(
+    program: CialloParser.ProgramContext,
+    scope: CialloScope,
+    globalScope: CialloScope = this.globalScope,
+  ): CialloValue = CialloInterpreter(environment, globalScope).executeInScope(program, scope)
 
   fun executeFile(file: File): CialloValue = execute(file.readText(), file.name)
 }

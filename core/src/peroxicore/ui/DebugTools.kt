@@ -11,9 +11,11 @@ import arc.util.*
 
 import mindustry.*
 import mindustry.gen.*
+import mindustry.graphics.*
 import mindustry.ui.*
 
 import peroxicore.scene.*
+import peroxicore.util.*
 
 class DebugTools : FloatingTable() {
   var visibleC = false
@@ -22,6 +24,7 @@ class DebugTools : FloatingTable() {
   val codeSettingsButton: ImageButton
   val keyboardButton: ImageButton
   val highlightButton: ImageButton
+  val logButton: ImageButton
   val contentTable: Table
   lateinit var buttonsBar: Table
   val defSize = 48f
@@ -35,8 +38,23 @@ class DebugTools : FloatingTable() {
   /** [codeArea] 的编辑选项面板；首次打开时才创建。 */
   private val codeSettingsDialog: PMobileDialog by lazy { buildCodeSettingsDialog() }
 
+  /** 游戏内日志查看器；首次打开时才创建。 */
+  private val logDialog: PMobileDialog by lazy { buildLogDialog() }
+
   /** 给 [codeArea] 输入符号的小键盘；移动端没有物理键位时用。 */
   private val keyboardTable: KeyboardTable by lazy { KeyboardTable() }
+
+  /** [codeArea] 的执行结果，显示在编辑器下方；每次执行替换为本次输出。 */
+  private val outputText = StringBuilder()
+  private var outputLabel: Label? = null
+  private var outputPane: ScrollPane? = null
+  private var outputCell: Cell<ScrollPane>? = null
+
+  /** Output strip height (unscaled; `Cell.height` applies the screen scale itself). */
+  private val outputHeight = 120f
+
+  /** Retained output history, in lines; older runs are dropped from the top. */
+  private val outputLines = 200
 
   init {
     key = "peroxicore-debug-tools"
@@ -67,6 +85,11 @@ class DebugTools : FloatingTable() {
     keyboardButton = ImageButton(Icon.treeSmall, Styles.clearTogglei)
     keyboardButton.changed {
       if (keyboardButton.isChecked) keyboardTable.show() else keyboardTable.hide()
+    }
+
+    logButton = ImageButton(Icon.listSmall, Styles.clearTogglei)
+    logButton.changed {
+      if (logButton.isChecked) logDialog.show() else logDialog.hide()
     }
 
     // 高亮自测：点一下就把按钮行高亮一次，用来在游戏里看闪烁 + 淡出的效果。
@@ -101,6 +124,7 @@ class DebugTools : FloatingTable() {
             buttons.add(codeSettingsButton).size(defSize)
             buttons.add(keyboardButton).size(defSize)
             buttons.add(highlightButton).size(defSize)
+            buttons.add(logButton).size(defSize)
           }
           .height(defSize)
           .center()
@@ -141,6 +165,8 @@ class DebugTools : FloatingTable() {
             bar.button(icon, Styles.flati, action).tooltip(tip)
           }
 
+          tool(Icon.playSmall, "执行（JavaScript）") { runCode() }
+          bar.image(Tex.whiteui, Pal.accent).width(Scl.scl(1f)).growY().padLeft(Scl.scl(4f)).padRight(Scl.scl(4f))
           tool(Icon.copySmall, "复制") { Core.app.clipboardText = codeArea.text }
           tool(Icon.pasteSmall, "粘贴") {
             Core.app.clipboardText?.let { codeArea.insertAtCursor(it) }
@@ -148,6 +174,7 @@ class DebugTools : FloatingTable() {
           tool(Icon.saveSmall, "导出") { exportCode() }
           tool(Icon.downloadSmall, "导入") { importCode() }
           tool(Icon.refreshSmall, "格式化") { formatCode() }
+          tool(Icon.trashSmall, "清空输出") { clearOutput() }
 
           // Keeps the buttons packed on the left instead of spreading across the bar.
           bar.add().growX()
@@ -156,6 +183,22 @@ class DebugTools : FloatingTable() {
         .row()
 
         cont.add(codeArea).grow().row()
+
+        // Output strip under the editor. Its cell starts collapsed and grows when there is output,
+        // so the editor keeps the whole area until the first run.
+        val label = Label("", Styles.monoLabel).apply {
+          setAlignment(Align.topLeft)
+          setWrap(true)
+        }
+        outputLabel = label
+        val pane = ScrollPane(label, Styles.noBarPane).apply {
+          setScrollingDisabled(true, false)
+          setFadeScrollBars(true)
+          setOverscroll(false, false)
+        }
+        outputPane = pane
+        outputCell = cont.add(pane).growX().height(0f)
+        cont.row()
 
         shown { codeButton.setChecked(true) }
         hidden { codeButton.setChecked(false) }
@@ -189,6 +232,58 @@ class DebugTools : FloatingTable() {
     }
   }
 
+  /**
+   * Executes the buffer through Mindustry's own Rhino engine ([Mods.getScripts]).
+   *
+   * Only JavaScript is supported there, so other languages are refused. [Scripts.runConsole]
+   * already catches exceptions and returns their text, which is why the result is shown verbatim:
+   * it is either the value of the last expression or the error message.
+   */
+  private fun runCode() {
+    if (!codeArea.language.name.equals("javascript", true)) {
+      setOutput("执行失败：当前语言不是 JavaScript")
+      return
+    }
+    val result =
+      try {
+        Vars.mods.getScripts().runConsole(codeArea.text)
+      } catch (e: Throwable) {
+        // Engine startup or a native crash outside `runConsole`'s own try.
+        Log.err(e)
+        "执行失败：" + (e.message ?: e.javaClass.simpleName)
+      }
+    setOutput(result)
+  }
+
+  /**
+   * Appends [text] to the output strip as one more run result and reveals it.
+   *
+   * The strip keeps a short history (capped at [outputLines]) so repeated runs can be compared; it
+   * is cleared through the toolbar's trash button.
+   */
+  private fun setOutput(text: String) {
+    if (outputText.isNotEmpty()) outputText.append('\n')
+    outputText.append(text)
+    val lines = outputText.lineSequence().toList()
+    if (lines.size > outputLines) {
+      outputText.setLength(0)
+      outputText.append(lines.takeLast(outputLines).joinToString("\n"))
+    }
+    outputLabel?.setText(outputText)
+    outputCell?.height(if (outputText.isEmpty()) 0f else outputHeight)
+    // The cell changed size, so the dialog must lay out again (this walks up to the dialog).
+    outputPane?.invalidateHierarchy()
+    // The pane only knows its new max after the next layout pass.
+    Core.app.post { outputPane?.setScrollPercentY(1f) }
+  }
+
+  private fun clearOutput() {
+    outputText.setLength(0)
+    outputLabel?.setText("")
+    outputCell?.height(0f)
+    outputPane?.invalidateHierarchy()
+  }
+
   /** Debug-only Ciallo environment, so the Ciallo completer can be tried in game. */
   private val cialloEnvironment = peroxicore.ciallo.CialloEnvironment(output = { Log.info("[Ciallo] $it") })
 
@@ -200,9 +295,65 @@ class DebugTools : FloatingTable() {
       "Plain" to { CodeLanguage.PLAIN },
     )
 
+  /**
+   * In-game log viewer over [peroxicore.util.DebugLog].
+   *
+   * The buffer is polled in `update` and the label is only re-rendered when its version changes,
+   * so scrolling stays put between frames and a chatty log costs nothing while nothing is logged.
+   */
+  private fun buildLogDialog(): PMobileDialog {
+    var shownVersion = -1
+    lateinit var pane: ScrollPane
+    lateinit var label: Label
+
+    return PMobileDialog("Log")
+      .apply {
+        setSize(Scl.scl(600f), Scl.scl(460f))
+        cont.clearChildren()
+
+        cont.table(Styles.black6) { bar ->
+          bar.margin(Scl.scl(4f))
+          bar.left()
+          bar.defaults().size(Scl.scl(34f)).padLeft(Scl.scl(2f)).padRight(Scl.scl(2f))
+
+          bar.button(Icon.trashSmall, Styles.flati) { DebugLog.clear() }.tooltip("清空")
+          bar.button(Icon.copySmall, Styles.flati) {
+            Core.app.clipboardText = DebugLog.snapshot().joinToString("\n") { "${it.timeText} ${it.text}" }
+          }.tooltip("复制全部")
+          bar.add().growX()
+        }
+        .growX()
+        .row()
+
+        label = Label("", Styles.monoLabel).apply {
+          setAlignment(Align.topLeft)
+          setWrap(true)
+        }
+        pane = ScrollPane(label, Styles.smallPane).apply {
+          setScrollingDisabled(true, false)
+          setFadeScrollBars(true)
+          setOverscroll(false, false)
+        }
+        cont.add(pane).grow().row()
+
+        update {
+          val version = DebugLog.version
+          if (version == shownVersion) return@update
+          shownVersion = version
+          // Keep the view pinned to the newest line only when it already was at the bottom.
+          val atBottom = pane.scrollPercentY >= 0.99f
+          label.setText(DebugLog.snapshot().joinToString("\n") { "${it.timeText} ${it.text}" })
+          if (atBottom) pane.setScrollPercentY(1f)
+        }
+
+        shown { logButton.setChecked(true) }
+        hidden { logButton.setChecked(false) }
+        closeOnBackKey = true
+      }
+  }
+
   /** Options for [codeArea]: toggle each editing assist without restarting the game. */
-  private fun buildCodeSettingsDialog(): PMobileDialog =
-    PMobileDialog("Code Area 设置")
+  private fun buildCodeSettingsDialog(): PMobileDialog =    PMobileDialog("Code Area 设置")
       .apply {
         setSize(Scl.scl(400f), Scl.scl(380f))
         cont.clearChildren()

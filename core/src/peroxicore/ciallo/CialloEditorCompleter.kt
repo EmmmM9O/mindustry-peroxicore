@@ -98,15 +98,8 @@ class CialloEditorCompleter @JvmOverloads constructor(
    * Offers variables the buffer itself declares.
    *
    * The editor never executes the script, so `@x local 1` never reaches [scope]; without this the
-   * next line's `@x` would have nothing to complete to. Only the three declaration forms are
-   * recognised, and only as `@name <op> …` / `name <op> …` at a statement head:
-   *
-   * - `name local value` and `@name local value`;
-   * - `name mount value` / `@name mount value`;
-   * - `name set value` / `@name set value` (an existing variable, still worth listing).
-   *
-   * The scan is lexical and forgiving (comments and strings are skipped), so a partially typed
-   * declaration earlier in the file still contributes its name.
+   * next line's `@x` would have nothing to complete to. The assigned expression's static type is
+   * shown as the detail, and [addDeclaredMembers] uses it to expand `@x.`.
    */
   private fun addBufferDeclarations(
     offers: MutableMap<String, CodeCompletion>,
@@ -116,7 +109,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
     raw: String,
     text: String,
   ) {
-    for (name in declaredNames(text)) {
+    for ((name, type) in declaredVariables(text)) {
       if (!name.startsWith(raw)) continue
       val label = (if (at) "@" else "") + name
       offers.putIfAbsent(
@@ -125,7 +118,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
           text = label,
           replaceStart = start,
           replaceEnd = caret,
-          detail = "local",
+          detail = type.name.lowercase(),
           kind = CodeCompletionKind.VARIABLE,
         ),
       )
@@ -133,14 +126,48 @@ class CialloEditorCompleter @JvmOverloads constructor(
   }
 
   /**
-   * Names declared with `local` / `mount` / `set` anywhere in [source], in source order.
+   * Members of a buffer-declared variable, chosen by the type its declaration implies.
+   *
+   * `@n local 3` followed by `@n.` lists the numeric members (`add`, `toFloat`, ...); `@s local "x"`
+   * lists the string members. When the type is unknown only the generic names are offered, which is
+   * still better than nothing.
+   */
+  private fun addDeclaredMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+    text: String,
+  ) {
+    val type = declaredVariables(text)[prefix.trimEnd('.', ' ')] ?: return
+    for (name in type.members().orEmpty()) {
+      if (!name.startsWith(member)) continue
+      val label = (if (at) "@" else "") + prefix + name
+      offers.putIfAbsent(
+        label,
+        CodeCompletion(
+          text = label,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = type.name.lowercase(),
+          kind = CodeCompletionKind.FIELD,
+        ),
+      )
+    }
+  }
+
+  /**
+   * Names declared with `local` / `mount` / `set` anywhere in [source], with whatever static type
+   * the assigned expression reveals.
    *
    * The whole file is scanned, not just the text before the caret: while editing, a declaration
    * often sits below the line being typed, and offering it is more useful than hiding it. This is
    * completion, not validation — the interpreter still runs top to bottom.
    */
-  private fun declaredNames(source: String): LinkedHashSet<String> {
-    val names = LinkedHashSet<String>()
+  private fun declaredVariables(source: String): Map<String, CialloStaticType> {
+    val names = LinkedHashMap<String, CialloStaticType>()
     var index = 0
     while (index < source.length) {
       val ch = source[index]
@@ -177,7 +204,17 @@ class CialloEditorCompleter @JvmOverloads constructor(
             continue
           }
           val op = if (after < source.length) readIdentifier(source, after) else ""
-          if (op in CialloScope.reserved) names += name
+          if (op in CialloScope.reserved) {
+            // Skip past the operator and the whitespace, then read the assigned expression's type.
+            var valueStart = after + op.length
+            while (valueStart < source.length && (source[valueStart] == ' ' || source[valueStart] == '\t')) valueStart++
+            val type = inferAssignmentType(source, valueStart)
+            // `set` may change an existing variable; the last assignment wins, which matches the
+            // interpreter's top-to-bottom execution.
+            names[name] = type
+            index = nameEnd
+            continue
+          }
           index = nameEnd
           continue
         }
@@ -185,6 +222,70 @@ class CialloEditorCompleter @JvmOverloads constructor(
       }
     }
     return names
+  }
+
+  /**
+   * The static type of the expression starting at [start], as far as the scan can tell.
+   *
+   * Only the shapes whose type is unambiguous are resolved:
+   *
+   * - a literal (`3`, `1.5`, `"s"`, `true`, `null`, `[..]`, `5s`);
+   * - `@Name.path` — a content symbol, typed `BLOCK` when it names a block-ish value;
+   * - a call to a known host function, whose declared `returns` alias maps to a type.
+   *
+   * Everything else is [CialloStaticType.UNKNOWN].
+   */
+  private fun inferAssignmentType(source: String, start: Int): CialloStaticType {
+    if (start >= source.length) return CialloStaticType.UNKNOWN
+    val expr = readExpression(source, start)
+    CialloStaticType.ofLiteral(expr)?.let { return it }
+
+    val text = expr.trim()
+    if (text.startsWith("@")) {
+      // A symbol path: `@Blocks.duo` is a block, `@Items.copper` an item; both are opaque values
+      // with no interesting members, so only the block case is worth typing.
+      return CialloStaticType.BLOCK
+    }
+
+    // A call: the head identifier selects a known function, and the surface declares its result.
+    val head = text.takeWhile { isIdentifierChar(it) }
+    if (head.isNotEmpty() && text.getOrNull(head.length)?.let { it == '(' || it.isWhitespace() } == true) {
+      val aliases = environment.hostSurface.functionReturnAliases(head)
+      for (alias in aliases) {
+        when (alias.lowercase()) {
+          "point", "vec", "region", "rect" -> return CialloStaticType.UNKNOWN
+          "block" -> return CialloStaticType.BLOCK
+          "string", "str" -> return CialloStaticType.STR
+        }
+      }
+    }
+    return CialloStaticType.UNKNOWN
+  }
+
+  /** The expression text starting at [start], up to the end of the chain (newline, or `;`). */
+  private fun readExpression(source: String, start: Int): String {
+    var index = start
+    var depth = 0
+    var inString = false
+    while (index < source.length) {
+      val ch = source[index]
+      when {
+        inString -> {
+          if (ch == '\\') index++ else if (ch == '"') inString = false
+        }
+        ch == '"' -> inString = true
+        ch == '(' || ch == '[' -> depth++
+        ch == ')' || ch == ']' -> {
+          depth--
+          if (depth < 0) break
+        }
+        depth == 0 && (ch == '\n' || ch == ';') -> break
+        // A `{` at depth 0 starts a block argument (`run { ... }`), not part of the value.
+        depth == 0 && ch == '{' -> break
+      }
+      index++
+    }
+    return source.substring(start, index)
   }
 
   private fun isIdentifierStart(ch: Char): Boolean = ch.isLetter() || ch == '_'
@@ -221,7 +322,28 @@ class CialloEditorCompleter @JvmOverloads constructor(
     val at: Boolean,
     /** Whether the receiver and the member are separated by whitespace instead of a dot. */
     val spaceSeparated: Boolean = false,
+    /** Only receiver-first assignments (`localTo`/`mountTo`/`setTo`) apply at this position. */
+    val assignmentOnly: Boolean = false,
   )
+
+  /** The receiver-assignment name [member] is a prefix of, or `null`. */
+  private fun receiverAssignmentPrefix(member: String): String? {
+    if (member.isEmpty()) return null
+    return RECEIVER_ASSIGNMENTS.firstOrNull { it.startsWith(member) }
+  }
+
+  /**
+   * Start of an expression receiver ending at [end]: a call (`at(5, 5)`), a literal, or a name.
+   *
+   * Unlike [symbolReceiverStart] this walks back over balanced parentheses, so a space-separated
+   * assignment can take a whole call as its receiver.
+   */
+  private fun expressionReceiverStart(text: String, end: Int): Int? {
+    var index = end
+    while (index > 0 && text[index - 1].isWhitespace() && text[index - 1] != '\n') index--
+    if (index == 0) return null
+    return receiverStartBefore(text, index)
+  }
 
   /**
    * Detects a member position at [caret]: a `.` whose right-hand side is still empty or a partial
@@ -239,18 +361,37 @@ class CialloEditorCompleter @JvmOverloads constructor(
 
     val separator = text[memberStart - 1]
     val dotted = separator == '.'
-    // Ciallo writes `@x local 1` with a space instead of a dot; that is the only space-separated
-    // member form, and it only applies to a bare `@name` receiver. `at(1, 3) build x` is a
-    // different construct (a free function whose value comes from a call) and must not be read as
-    // a member request, or `build`'s modifiers would be hidden.
     if (!dotted) {
+      // Ciallo writes `@x local 1` with a space instead of a dot; that is one space-separated
+      // member form, and it only applies to a bare `@name` receiver. `at(1, 3) build x` is a
+      // different construct (a free function whose value comes from a call) and must not be read as
+      // a member request, or `build`'s modifiers would be hidden.
       if (!separator.isWhitespace() || separator == '\n') return null
+
+      val member = text.substring(memberStart, caret)
+      val partial = receiverAssignmentPrefix(member)
+      if (partial != null) {
+        // `at(5, 5) mou` may be the receiver-first form `at(5, 5) mountTo @x`, or the symbol form
+        // `@x mou` = `@x mount`. Offer both: the assignment names for the call receiver and the
+        // variable operations for a bare symbol.
+        val receiverStart = expressionReceiverStart(text, memberStart) ?: return null
+        val receiver = text.substring(receiverStart, memberStart).trimEnd()
+        return MemberContext(
+          receiver = receiver.removePrefix("@"),
+          member = member,
+          receiverStart = receiverStart,
+          at = receiver.startsWith("@"),
+          spaceSeparated = true,
+          assignmentOnly = !receiver.startsWith("@"),
+        )
+      }
+
       val receiverStart = symbolReceiverStart(text, memberStart) ?: return null
       val receiver = text.substring(receiverStart, memberStart).trimEnd()
       if (!receiver.startsWith("@") || receiver.contains('.')) return null
       return MemberContext(
         receiver = receiver.removePrefix("@"),
-        member = text.substring(memberStart, caret),
+        member = member,
         receiverStart = receiverStart,
         at = true,
         spaceSeparated = true,
@@ -371,7 +512,17 @@ class CialloEditorCompleter @JvmOverloads constructor(
 
     // `local` / `mount` / `set` are members of every name literal (`CialloSymbolMembers`), not of
     // the value the name resolves to; they are the only members a bare `@x` has.
-    if (at) addSymbolVariableOps(offers, start, caret, prefix, member)
+    if (at && !request.assignmentOnly) addSymbolVariableOps(offers, start, caret, prefix, member)
+    // `value localTo @x` (and `mountTo` / `setTo`) answer for any receiver.
+    addReceiverAssignments(offers, start, caret, at, prefix, member)
+
+    if (request.assignmentOnly) {
+      // This position was claimed purely for the space-separated assignment form; listing the
+      // receiver's own members here would put `rotation` etc. in a place the user is not asking
+      // about.
+      if (offers.isEmpty()) return emptyList()
+      return rank(offers.values.toList(), (if (at) "@" else "") + prefix + member)
+    }
 
     val value = resolveReceiver(request.receiver)
     when {
@@ -382,6 +533,8 @@ class CialloEditorCompleter @JvmOverloads constructor(
       else -> {
         addCallResultMembers(offers, start, caret, at, prefix, member, request.receiver)
         addNamespaceMembers(offers, start, caret, at, prefix, member, request.receiver)
+        // A `local`/`mount`ed name is not in the environment; its type comes from the buffer.
+        addDeclaredMembers(offers, start, caret, at, prefix, member, text)
       }
     }
 
@@ -390,6 +543,36 @@ class CialloEditorCompleter @JvmOverloads constructor(
     // word keeps the leading `@`, because `@obj.f` must match a candidate labelled `@obj.field`.
     val rankWord = (if (at) "@" else "") + prefix + member
     return rank(offers.values.toList(), rankWord)
+  }
+
+  /**
+   * The receiver-first variable operations every value answers: `value localTo @x`.
+   *
+   * They belong to no single value type — [peroxicore.ciallo.ops.CialloReceiverAssignment] handles
+   * them for any receiver — so they are offered at every member position, not from a value table.
+   */
+  private fun addReceiverAssignments(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+  ) {
+    for (name in RECEIVER_ASSIGNMENTS) {
+      if (!name.startsWith(member)) continue
+      val text = (if (at) "@" else "") + prefix + name
+      offers.putIfAbsent(
+        text,
+        CodeCompletion(
+          text = text,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = "value $name @target",
+          kind = CodeCompletionKind.KEYWORD,
+        ),
+      )
+    }
   }
 
   /** `@x local` / `@x.local`: the three variable operations native to name literals. */
@@ -807,6 +990,14 @@ class CialloEditorCompleter @JvmOverloads constructor(
         CodeTemplate.at("run", "run {", "\n  \n}", "run block"),
         CodeTemplate.at("loop", "loop {", "\n  \n}", "loop block"),
       )
+
+    /**
+     * Receiver-first variable operations handled by
+     * [peroxicore.ciallo.ops.CialloReceiverAssignment]; kept here so completion offers them at
+     * every member position.
+     */
+    @JvmField
+    val RECEIVER_ASSIGNMENTS: List<String> = listOf("localTo", "mountTo", "setTo")
   }
 }
 

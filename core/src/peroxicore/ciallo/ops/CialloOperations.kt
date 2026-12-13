@@ -230,6 +230,8 @@ class CialloOperations {
             CialloLogicalNot,
             CialloSymbolNames,
             CialloTimeLiterals,
+            // `value localTo @x` / `mountTo` / `setTo`, the receiver-first variable operations.
+            CialloReceiverAssignment,
           )
         )
       }

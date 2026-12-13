@@ -1,6 +1,7 @@
 package peroxicore.ponder.api.ciallo
 
 import arc.scene.style.*
+import arc.util.*
 import mindustry.ctype.*
 import mindustry.world.*
 import peroxicore.ciallo.*
@@ -53,6 +54,8 @@ class CialloSceneScope(
   private val binder = CialloHostBinder(natives.target())
 
   val tags: MutableSet<PonderTag> = linkedSetOf()
+
+  /** Whether the timeline restarts after its last frame. A Ciallo scene loops by default. */
   var loop = true
   var speed = 1f
   var duration = 600f
@@ -64,6 +67,34 @@ class CialloSceneScope(
 
   /** World actions captured while the body ran, in source order. */
   val steps = mutableListOf<CialloRecordedStep>()
+
+  /**
+   * The scope a replay round runs in: a fresh child of the environment's globals, so `mount`s made
+   * by one round never leak into the next (and never into other scenes sharing the environment).
+   *
+   * Created lazily and reset by [beginRound]; [local] variables of the scene body live in the
+   * block closures captured while recording, not here.
+   */
+  private var roundScope: CialloScope? = null
+
+  /**
+   * Starts a new replay round: drops the mounts of the previous one.
+   *
+   * A scene loop replays `world` + every recorded step again; anything the script `mount`ed while
+   * running (a counter, a cached block, …) must start from scratch, otherwise `mount` reports
+   * "already defined" on the second pass.
+   */
+  fun beginRound() {
+    roundScope = environment.globalScope.child().also { it.clearLocals() }
+    // A new round may fail on a different line of the same statement, so start reporting again.
+    reportedFailures.clear()
+  }
+
+  private fun currentRoundScope(): CialloScope =
+    roundScope ?: environment.globalScope.child().also { roundScope = it }
+
+  /** Error keys already reported, so a looping scene logs each distinct failure once. */
+  private val reportedFailures = linkedSetOf<String>()
 
   /**
    * Installs the scene's surface: the generated template actions plus the
@@ -116,20 +147,48 @@ class CialloSceneScope(
   /**
    * Runs a `world { }` or `frame { }` body in live mode: actions execute instead
    * of being recorded, because the timeline now drives the scene.
+   *
+   * A script error is logged instead of propagating: a broken first frame must not
+   * take down the whole Ponder dialog (the error would surface inside
+   * [peroxicore.ponder.PonderCore.update], every frame).
    */
   internal fun replay(action: CialloBlockValue) {
     binder.recorder = null
     try {
-      environment.runInScope(action, natives)
+      environment.runInScope(action, natives, globalScope = currentRoundScope())
+    } catch (error: Throwable) {
+      report(error)
     } finally {
       binder.recorder = CialloActionRecorder { step -> steps += step }
     }
   }
 
-  /** Replays one recorded step against the live action surface. */
+  /** Replays one recorded step against the live action surface. A failure is logged and skipped. */
   internal fun replay(step: CialloRecordedStep) {
-    val interpreter = CialloInterpreter(environment, environment.globalScope)
-    step.replay(CialloCallContext(interpreter, environment, environment.globalScope))
+    val scope = currentRoundScope()
+    try {
+      val interpreter = CialloInterpreter(environment, scope)
+      step.replay(CialloCallContext(interpreter, environment, scope))
+    } catch (error: Throwable) {
+      report(error)
+    }
+  }
+
+  /**
+   * Logs a runtime failure without interrupting the scene.
+   *
+   * Ciallo exceptions carry their source location, so the message is already useful; anything
+   * else keeps its stack trace. Repeated identical errors inside one round are logged once, so a
+   * looping scene does not flood the log with the same line.
+   */
+  private fun report(error: Throwable) {
+    val key = error.javaClass.name + ":" + (error.message ?: "")
+    if (!reportedFailures.add(key)) return
+    if (error is CialloException) {
+      Log.err("[Ciallo] 场景脚本运行失败: @", error.message ?: error.toString())
+    } else {
+      Log.err("[Ciallo] 场景脚本运行失败", error)
+    }
   }
 
   private fun registerTimelineFunctions() {
@@ -244,6 +303,9 @@ class CialloTimeline(
         Tiles(scope.width.coerceAtLeast(1), scope.height.coerceAtLeast(1)).apply { fillPonder() }
 
       override fun init(context: TimelineContext) {
+        // Every `init` is a fresh replay round (first show, restart, or a loop wrapping around),
+        // so the mounts of the previous round are dropped before the world body runs again.
+        scope.beginRound()
         scope.worldBlock?.let { scope.replay(it) }
         scope.steps.toList().forEach { scope.replay(it) }
       }

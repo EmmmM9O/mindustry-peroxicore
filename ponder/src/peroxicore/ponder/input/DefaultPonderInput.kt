@@ -108,8 +108,9 @@ class DefaultPonderInput : PonderInput {
     PonderCore.ponder.world.addChild(configTable)
   }
 
-  override fun showConfig(tile: Building) {
+  override fun showConfig(tile: Building) : Table{
     config.showConfig(tile)
+    return configTable
   }
 
   override fun hideConfig() {

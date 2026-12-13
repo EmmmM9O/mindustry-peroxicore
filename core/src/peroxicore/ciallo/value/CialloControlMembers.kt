@@ -96,15 +96,23 @@ private val timeTable: CialloMemberTable = memberTable {
  * A block is not a function.  It carries its own closure and can only be run,
  * `: {...}` or `: (value){...}`, against `it`.
  */
-object CialloBlockMembers : CialloMembers by blockTable
+object CialloBlockMembers : CialloMembers by blockTable {
+  fun memberTableView(): CialloMemberTable = blockTable
+}
 
 /** Nil answers the same names as any other value, so chains stay total. */
-object CialloNilMembers : CialloMembers by nilTable
+object CialloNilMembers : CialloMembers by nilTable {
+  fun memberTableView(): CialloMemberTable = nilTable
+}
 
-object CialloBoolMembers : CialloMembers by boolTable
+object CialloBoolMembers : CialloMembers by boolTable {
+  fun memberTableView(): CialloMemberTable = boolTable
+}
 
 object CialloNativeMembers : CialloMembers by nativeTable
 
 object CialloJavaMembers : CialloMembers by javaTable
 
-object CialloTimeMembers : CialloMembers by timeTable
+object CialloTimeMembers : CialloMembers by timeTable {
+  fun memberTableView(): CialloMemberTable = timeTable
+}

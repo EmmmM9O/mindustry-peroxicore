@@ -3,6 +3,7 @@ package peroxicore.ponder
 import arc.*
 import arc.files.*
 import arc.graphics.g2d.*
+import arc.scene.*
 import arc.struct.*
 import arc.util.*
 import mindustry.*
@@ -117,6 +118,15 @@ object PonderCore : ApplicationListener, TimelineContext {
   /** 演示界面是否已创建并正在显示。 */
   val displaying: Boolean
     get() = this::ponder.isInitialized && ponder.display
+
+  /**
+   * 当前对话框里名为 [name] 的元素；对话框还没创建、或找不到时返回 null。
+   *
+   * 名字来自 `PonderDialog` 给控件设置的 `name`（`timeline` / `previous` / `next` /
+   * `restart` / `info` / `exit`），供脚本按名字高亮、点击、拖动。
+   */
+  fun findUi(name: String): Element? =
+    if(this::ponder.isInitialized) ponder.find(name) else null
 
   fun hovered(): Displayable? = input.hovered()
 
@@ -242,34 +252,11 @@ object PonderCore : ApplicationListener, TimelineContext {
     renderer.init()
     ponder = PonderDialog()
     PonderRegistry.load()
-    loadCialloScripts()
     ui.load()
     Events.fire(PonderTrigger.load)
     Time.run(1f) {
 //      PonderRegistry.show(Blocks.electrolyzer)
     }
-  }
-
-  /**
-   * Runs every Ciallo script in the Ponder mod's `scripts` folder, if present.
-   *
-   * A script may use either the flat document form (`target @Blocks.x` + top-level settings, see
-   * [peroxicore.ponder.api.ciallo.CialloPonder.define]) or the inline `@Blocks.x scene { ... }`
-   * form; both register through [peroxicore.ponder.api.ciallo.CialloPonder] and show up next to
-   * the Kotlin ones. Loading failures are logged instead of aborting the whole Ponder startup.
-   */
-  fun loadCialloScripts() {
-    val mod = Vars.mods?.getMod(PeroxiCorePonder::class.java) ?: return
-    val directory = mod.root.child("scripts")
-    if (!directory.exists()) return
-    val count =
-      try {
-        CialloPonder.loadScripts(directory)
-      } catch (error: Throwable) {
-        Log.err("Ciallo Ponder scripts failed to load", error)
-        0
-      }
-    if (count > 0) Log.info("Ciallo Ponder: loaded @ script(s)", count)
   }
 
   fun beginDialog() {

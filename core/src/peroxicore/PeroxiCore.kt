@@ -25,13 +25,27 @@ import peroxicore.util.handler.*
 class PeroxiCore : POMod() {
   companion object {
     var debug = Log.level == Log.LogLevel.debug || Core.settings.getBool("peroxicore-debug", false)
+
+    /**
+     * Appender that forwards to arc's handler as it was before [init] swaps `Log.logger`.
+     *
+     * Captured here (companion initialisation runs before the instance's `init`) so the tee below
+     * cannot recurse through the hijacked handler.
+     */
+    private val arcOrigin: Appender = ArcLogHandlerAppender().build()
+
     val log: Logger =
       logConfig {}
       .logger {
         minimumLevel(if(debug) LogLevel.DEBUG else LogLevel.INFO)
 //        formatter { "$level|$message|$location" }
         name("PeroxiCore")
-        arcHandlerAppender()
+        // Feed the in-game log viewer as well as arc's own handler, so everything logged through
+        // `Log.*` (the game included) can be inspected inside the game.
+        appender { text ->
+          DebugLog.record(this, text)
+          arcOrigin(this, text)
+        }
       }
 
     lateinit var debugTools: DebugTools

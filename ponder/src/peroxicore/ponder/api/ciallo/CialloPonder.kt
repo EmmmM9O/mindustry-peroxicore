@@ -139,11 +139,17 @@ object CialloPonder {
       "duration" to "duration(length: Float|Time)",
       "world" to "world(width: Int, height: Int) { ... }",
       "frame" to "frame(time: Float|Time) { ... }",
+      "ui" to "ui(name: String)  // timeline / previous / next / restart / info / exit",
+      "click" to "ui(\"next\").click()",
+      "highlight" to "ui(\"next\").highlight()",
+      "slideTo" to "ui(\"speed\").slideTo(0.5)",
     )
 
   /**
-   * Runs every `*.ciallo` file directly inside [directory], in name order.
-   * A missing directory is ignored, so callers need no existence check.
+   * Runs every scene script directly inside [directory], in name order.
+   *
+   * `.ciallo` and `.ponder` files are both accepted. A missing directory is ignored, so callers
+   * need no existence check; a script that throws is logged and skipped.
    */
   fun loadScripts(
     directory: Fi,
@@ -153,14 +159,20 @@ object CialloPonder {
     var count = 0
     directory
       .list()
-      .filter { it.extension().equals("ciallo", ignoreCase = true) }
+      .filter { it.extension().lowercase() in SCENE_EXTENSIONS }
       .sortedBy { it.name() }
       .forEach { file ->
-        runFile(file, environment)
-        count++
+        try {
+          runFile(file, environment)
+          count++
+        } catch (error: Throwable) {
+          Log.err("Ciallo Ponder: failed to load ${file.name()}", error)
+        }
       }
     return count
   }
+
+  private val SCENE_EXTENSIONS = setOf("ciallo", "ponder")
 
   /**
    * Runs [body] with [content] as the scene target and returns the built scene.

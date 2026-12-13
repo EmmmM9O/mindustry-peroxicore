@@ -1,6 +1,7 @@
 package peroxicore.ponder.input
 
 import arc.math.geom.*
+import arc.scene.ui.layout.*
 import mindustry.ui.*
 import mindustry.world.*
 import mindustry.gen.*
@@ -48,7 +49,7 @@ interface PonderInput {
 
   fun onWorldRebuild()
 
-  fun showConfig(tile: Building)
+  fun showConfig(tile: Building): Table
 
   fun hideConfig()
 }

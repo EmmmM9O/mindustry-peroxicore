@@ -62,11 +62,15 @@ class CialloNativesBacking(
  * statements and closure, so deferred execution (a Ponder keyframe replayed each
  * loop) needs no interpreter from build time.  [bindings] are defined as locals
  * on top so a host can expose `it` or any context value.
+ *
+ * @param globalScope the scope `mount` writes into. Defaults to the environment's globals;
+ *   pass a per-round [CialloScope.isolated] scope to drop one round's mounts in the next.
  */
 fun CialloEnvironment.runInScope(
   block: CialloBlockValue,
   natives: CialloNatives,
   bindings: Map<String, CialloValue> = emptyMap(),
+  globalScope: CialloScope = this.globalScope,
 ): CialloValue {
   val interpreter = CialloInterpreter(this, globalScope)
   val scope = block.block.closure.child(CialloNativesBacking(natives))

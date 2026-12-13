@@ -124,4 +124,6 @@ private val numericTable: CialloMemberTable = memberTable {
 }
 
 /** Members of [CialloInt] and [CialloFloat]. */
-object CialloNumericMembers : CialloMembers by numericTable
+object CialloNumericMembers : CialloMembers by numericTable {
+  fun memberTableView(): CialloMemberTable = numericTable
+}

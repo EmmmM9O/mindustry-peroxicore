@@ -90,12 +90,26 @@ class CialloScope private constructor(
 
   fun child(backing: CialloScopeBacking? = null): CialloScope = CialloScope(this, false, backing)
 
+  /**
+   * A nested *global* scope: lookups still reach this scope's variables, but `mount` writes here
+   * instead of the true root.
+   *
+   * A host that re-runs a script body repeatedly (a Ponder scene loops) needs the mounts of one
+   * round to be invisible and clearable in the next; this is the scope to pass as the interpreter's
+   * global scope, then [clearLocals] between rounds.
+   */
+  fun isolated(): CialloScope = CialloScope(this, true, null)
+
+  /** The nearest scope (self included) marked [global]; `mount` writes into it. */
   fun root(): CialloScope {
     var scope: CialloScope = this
-    while (scope.parent != null) {
-      scope = scope.parent
-    }
+    while (!scope.global && scope.parent != null) scope = scope.parent!!
     return scope
+  }
+
+  /** Drops every variable defined directly here; a nested global uses this to reset per round. */
+  fun clearLocals() {
+    values.clear()
   }
 
   fun containsLocal(name: String): Boolean =

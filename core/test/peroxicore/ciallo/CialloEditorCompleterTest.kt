@@ -340,6 +340,45 @@ class CialloEditorCompleterTest {
     assertNotNull(complete(completer, "build @Blocks.duo rot").singleOrNull { it.label == "rotation" })
   }
 
+  @Test
+  fun offersReceiverAssignmentsAtEveryMemberPosition() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    // `at(1, 3) mountTo @x` — the receiver-first form of `mount`.
+    val names = complete(completer, "at(1, 3).mount").map { it.label }
+    assertTrue("at(1, 3).mountTo" in names, names.toString())
+    // Also offered on a plain value.
+    assertTrue(complete(completer, "point.local").map { it.label }.contains("point.localTo"))
+  }
+
+  @Test
+  fun offersReceiverAssignmentsAfterASpaceSeparatedCall() {
+    val (environment, _) = hostEnvironment()
+    val completer = CialloEditorCompleter(environment)
+    // The shape the user asked about: `at(5, 5) mountTo @x`.
+    val names = complete(completer, "at(5, 5) mou").map { it.label }
+    assertTrue("at(5, 5) mountTo" in names, names.toString())
+  }
+
+  @Test
+  fun spaceAssignmentDoesNotHideActionModifiers() {
+    val environment = environment()
+    val binder = CialloHostBinder(CialloNativeTarget { name, function -> environment.native(name, function) })
+    binder.alias(Point::class.java, "Point")
+    binder.free("at", listOf(CialloParams.int("x"), CialloParams.int("y"))) { _, args -> args[0] }
+    binder.positionFunction = "at"
+    binder.action(
+      Point::class.java,
+      "build",
+      listOf(CialloParams.host("block", Point::class.java), CialloParams.int("rotation", { 0 })),
+    ) { _, receiver, _ -> receiver }
+    environment.hostSurface = binder.surface()
+
+    val completer = CialloEditorCompleter(environment)
+    // `rot` is not an assignment prefix, so this stays a modifier position.
+    assertNotNull(complete(completer, "build @Blocks.duo rot").singleOrNull { it.label == "rotation" })
+  }
+
   // -----------------------------------------------------------------------
   // Name-resolver namespaces (`@Blocks.x`)
   // -----------------------------------------------------------------------

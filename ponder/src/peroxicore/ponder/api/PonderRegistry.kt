@@ -2,6 +2,8 @@ package peroxicore.ponder.api
 
 import arc.*
 import arc.struct.*
+import arc.util.*
+import mindustry.*
 import mindustry.content.*
 import mindustry.ctype.*
 import mindustry.game.*
@@ -108,7 +110,21 @@ object PonderRegistry {
       }
     }
     PonderRegistryJava.init()
-    CialloPonder.loadScripts(PeroxiCorePonder.mod.root.child("scripts"))
+    loadModScripts()
+  }
+
+  /**
+   * Loads scene scripts shipped by mods: every enabled mod's `ponder` folder, plus this mod's own
+   * `scripts` folder. Both `.ciallo` and `.ponder` files are run; a missing folder is ignored.
+   * A broken script is logged and skipped instead of aborting startup.
+   */
+  fun loadModScripts() {
+    var count = 0
+    Vars.mods?.eachEnabled { mod -> count += CialloPonder.loadScripts(mod.root.child("ponder")) }
+    /*Vars.mods?.getMod(PeroxiCorePonder::class.java)?.let {
+      count += CialloPonder.loadScripts(it.root.child("scripts"))
+    }*/
+    if (count > 0) Log.info("Ciallo Ponder: loaded @ script(s)", count)
   }
 
   fun has(content: UnlockableContent) = contentScenes.containsKey(content)

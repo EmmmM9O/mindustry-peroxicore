@@ -148,13 +148,18 @@ class TemplateApiProcessor(
       if ((receiverType.declaration as? KSClassDeclaration)?.typeParameters?.isNotEmpty() == true) continue
       val receiver = "receiver as $receiverFqn${nullableMark(receiverType)}"
       val returns = cialloReturns(function)
-      if (function.hasAnnotation(Annotations.ToAction)) {
+      // `binder.action` additionally registers a position-waiting free function, which only makes
+      // sense when the receiver is one of the template's position aliases (Point/Vec/...). On any
+      // other host type that free function would be meaningless and could shadow a real name, so
+      // @ToAction there is just a recorded member.
+      if (function.hasAnnotation(Annotations.ToAction) && receiverType.actionableAlias(aliases) != null) {
         body.appendLine(
           "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)) { _, receiver, args ->"
         )
       } else {
+        val record = if (function.returnsUnit()) ", record = true" else ""
         body.appendLine(
-          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$returns) { _, receiver, args ->"
+          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns) { _, receiver, args ->"
         )
       }
       // Extension members must be called with the receiver on the left, unlike the Java facade
