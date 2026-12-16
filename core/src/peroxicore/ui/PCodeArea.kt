@@ -307,6 +307,59 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   /**
+   * Overrides the touch-to-caret mapping so the touched line is measured with [renderer]'s
+   * [CodeTextRenderer.lineHeight] instead of the style font's line height.
+   *
+   * The shaping back end can use a different line height than the arc bitmap font kept in
+   * `style.font`; using the latter left the caret above the finger, worst on scaled mobile
+   * screens where every line's offset accumulates.
+   */
+  override fun createInputListener(): InputListener =
+    object : TextAreaListener() {
+      override fun setCursorPosition(x: Float, y: Float) {
+        this@PCodeArea.moveOffset = -1f
+
+        val background = this@PCodeArea.currentBackground()
+        val localX = (x - (background?.leftWidth ?: 0f)).coerceAtLeast(0f)
+
+        // Same top as TextArea.drawText: line 0's cap top, inside the background's top padding.
+        val textTop = this@PCodeArea.getTextY(this@PCodeArea.style.font, background)
+        var line =
+          this@PCodeArea.firstLineShowing +
+            kotlin.math.floor((textTop - y) / this@PCodeArea.renderer.lineHeight).toInt()
+        line = line.coerceIn(0, (this@PCodeArea.visibleLineCount - 1).coerceAtLeast(0))
+        val showing = this@PCodeArea.linesShowing
+        if (showing > 0) {
+          line = line.coerceIn(this@PCodeArea.firstLineShowing, this@PCodeArea.firstLineShowing + showing - 1)
+        }
+        this@PCodeArea.cursorLine = line
+
+        this@PCodeArea.lastBlink = 0
+        this@PCodeArea.cursorOn = false
+        this@PCodeArea.cursor = this@PCodeArea.letterUnderCursor(localX)
+        this@PCodeArea.syncCursorLineFromCursor()
+      }
+    }
+
+  /**
+   * Mirrors `TextArea.updateCurrentLine` (package-private there): keeps [cursorLine] in step with
+   * the character index picked from the touch x, except for the boundary cases where the touched
+   * line must stay authoritative.
+   */
+  private fun syncCursorLineFromCursor() {
+    var index = 0
+    while (index < linesBreak.size && cursor > linesBreak[index]) index++
+    val line = index / 2
+    if (index % 2 == 0 || index + 1 >= linesBreak.size || cursor != linesBreak[index] ||
+      linesBreak[index + 1] != linesBreak[index]
+    ) {
+      if (line < linesBreak.size / 2 || text.isEmpty() || text.endsWith('\n') || text.endsWith('\r')) {
+        cursorLine = line
+      }
+    }
+  }
+
+  /**
    * While `true`, [getWidth] reports an unbounded width, so [TextArea.calculateOffsets] never
    * wraps a long line.
    *
