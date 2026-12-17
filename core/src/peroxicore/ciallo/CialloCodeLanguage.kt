@@ -27,6 +27,8 @@ object CialloCodeLanguage {
       completer = CialloEditorCompleter(environment, scope),
       indentation = CodeIndentation.BRACES,
       formatter = CialloFormatter,
+      diagnostics = CialloDiagnostics,
+      structure = CialloStructure,
     )
   }
 

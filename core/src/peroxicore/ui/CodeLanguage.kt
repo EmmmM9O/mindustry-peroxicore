@@ -13,6 +13,39 @@ enum class CodeCompletionKind(val badge: Char) {
 }
 
 /**
+ * One problem reported by a [CodeDiagnostics] for the editor's error display.
+ *
+ * Positions are 0-based like the editor's own cursor/line indices, so the UI can mark [line]
+ * directly.
+ */
+data class CodeDiagnostic(
+  val line: Int,
+  val column: Int,
+  val message: String,
+)
+
+/**
+ * Runs a lightweight static check over source text and returns the problems to display.
+ *
+ * Editors never execute the script, so this is a pure function over the buffer. Implementations
+ * should be quick and tolerant of incomplete code: returning an empty list means "no known
+ * problems", not "compiles".
+ */
+fun interface CodeDiagnostics {
+  fun diagnose(code: String): List<CodeDiagnostic>
+}
+
+/**
+ * Computes a breadcrumb of the code structure enclosing [line] (0-based).
+ *
+ * Each segment is a block or statement head, e.g. `frame`, `ifTrue`, `print`; editors draw them
+ * joined with `>` in a bar above the code. Returning an empty list means no structure is known.
+ */
+fun interface CodeStructure {
+  fun structureAt(code: String, line: Int): List<String>
+}
+
+/**
  * A single completion candidate.
  *
  * [text] is what gets inserted over `[replaceStart, replaceEnd)`. [label] is what the UI shows, so
@@ -455,6 +488,10 @@ open class CodeLanguage @JvmOverloads constructor(
   val indentUnit: String = "  ",
   /** Canonical-source rewriter for this language, or `null` when the editor cannot format it. */
   val formatter: CodeFormatter? = null,
+  /** Static problems reporter for the editor, or `null` for languages without one. */
+  val diagnostics: CodeDiagnostics? = null,
+  /** Breadcrumb provider for the editor's structure bar, or `null` for languages without one. */
+  val structure: CodeStructure? = null,
 ) {
   override fun toString(): String = "CodeLanguage($name)"
 
@@ -469,6 +506,8 @@ open class CodeLanguage @JvmOverloads constructor(
       pairs = pairs,
       indentUnit = indentUnit,
       formatter = formatter,
+      diagnostics = diagnostics,
+      structure = structure,
     )
 
   /** Copy with a different [completer]; every other behaviour is shared. */
@@ -482,6 +521,38 @@ open class CodeLanguage @JvmOverloads constructor(
       pairs = pairs,
       indentUnit = indentUnit,
       formatter = formatter,
+      diagnostics = diagnostics,
+      structure = structure,
+    )
+
+  /** Copy with a different [diagnostics] reporter; every other behaviour is shared. */
+  fun withDiagnostics(value: CodeDiagnostics?): CodeLanguage =
+    CodeLanguage(
+      name = name,
+      palette = palette,
+      highlighter = highlighter,
+      completer = completer,
+      indentation = indentation,
+      pairs = pairs,
+      indentUnit = indentUnit,
+      formatter = formatter,
+      diagnostics = value,
+      structure = structure,
+    )
+
+  /** Copy with a different [structure] provider; every other behaviour is shared. */
+  fun withStructure(value: CodeStructure?): CodeLanguage =
+    CodeLanguage(
+      name = name,
+      palette = palette,
+      highlighter = highlighter,
+      completer = completer,
+      indentation = indentation,
+      pairs = pairs,
+      indentUnit = indentUnit,
+      formatter = formatter,
+      diagnostics = diagnostics,
+      structure = value,
     )
 
   companion object {
@@ -640,6 +711,8 @@ open class CodeLanguage @JvmOverloads constructor(
       name = "ciallo",
       highlighter = peroxicore.ciallo.CialloCodeHighlighter,
       formatter = peroxicore.ciallo.CialloFormatter,
+      diagnostics = peroxicore.ciallo.CialloDiagnostics,
+      structure = peroxicore.ciallo.CialloStructure,
     )
 
     /** Plain text: no highlighting, no completion, no auto-indent. */

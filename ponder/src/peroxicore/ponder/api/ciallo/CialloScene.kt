@@ -85,13 +85,15 @@ class CialloSceneScope(
    * "already defined" on the second pass.
    */
   fun beginRound() {
-    roundScope = environment.globalScope.child().also { it.clearLocals() }
+    // `isolated()` is a nested *global* scope: `mount` writes here instead of the environment's
+    // root, so replacing it drops every variable the previous round mounted.
+    roundScope = environment.globalScope.isolated()
     // A new round may fail on a different line of the same statement, so start reporting again.
     reportedFailures.clear()
   }
 
   private fun currentRoundScope(): CialloScope =
-    roundScope ?: environment.globalScope.child().also { roundScope = it }
+    roundScope ?: environment.globalScope.isolated().also { roundScope = it }
 
   /** Error keys already reported, so a looping scene logs each distinct failure once. */
   private val reportedFailures = linkedSetOf<String>()

@@ -167,6 +167,8 @@ class DebugTools : FloatingTable() {
 
           tool(Icon.playSmall, "执行（JavaScript）") { runCode() }
           bar.image(Tex.whiteui, Pal.accent).width(Scl.scl(1f)).growY().padLeft(Scl.scl(4f)).padRight(Scl.scl(4f))
+          tool(Icon.undoSmall, "撤销 (Ctrl+Z)") { codeArea.undo() }
+          tool(Icon.redoSmall, "重做 (Ctrl+Y)") { codeArea.redo() }
           tool(Icon.copySmall, "复制") { Core.app.clipboardText = codeArea.text }
           tool(Icon.pasteSmall, "粘贴") {
             Core.app.clipboardText?.let { codeArea.insertAtCursor(it) }

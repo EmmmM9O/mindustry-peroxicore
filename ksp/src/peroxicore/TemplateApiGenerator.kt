@@ -136,7 +136,8 @@ class TemplateApiProcessor(
         // The declared result type lets the editor complete `at(1, 3).` with the members of what
         // `at` returns. Scalars and generics have no alias, so they are simply omitted.
         val returns = cialloReturns(function)
-        body.appendLine("    binder.free(\"$name\", listOf($list)$record$returns) { _, args ->")
+        val doc = cialloDocArg(function)
+        body.appendLine("    binder.free(\"$name\", listOf($list)$record$returns$doc) { _, args ->")
         body.appendLine("      scope.$name($args)")
         body.appendLine("    }")
         continue
@@ -148,18 +149,19 @@ class TemplateApiProcessor(
       if ((receiverType.declaration as? KSClassDeclaration)?.typeParameters?.isNotEmpty() == true) continue
       val receiver = "receiver as $receiverFqn${nullableMark(receiverType)}"
       val returns = cialloReturns(function)
+      val doc = cialloDocArg(function)
       // `binder.action` additionally registers a position-waiting free function, which only makes
       // sense when the receiver is one of the template's position aliases (Point/Vec/...). On any
       // other host type that free function would be meaningless and could shadow a real name, so
       // @ToAction there is just a recorded member.
       if (function.hasAnnotation(Annotations.ToAction) && receiverType.actionableAlias(aliases) != null) {
         body.appendLine(
-          "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)) { _, receiver, args ->"
+          "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)$doc) { _, receiver, args ->"
         )
       } else {
         val record = if (function.returnsUnit()) ", record = true" else ""
         body.appendLine(
-          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns) { _, receiver, args ->"
+          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns$doc) { _, receiver, args ->"
         )
       }
       // Extension members must be called with the receiver on the left, unlike the Java facade
@@ -187,6 +189,75 @@ class TemplateApiProcessor(
       }
     writeKotlin(targetPackage, targetName, text, hierarchyFiles(template))
     logger.info("Generated $targetPackage.$targetName from ${template.simpleName.asString()}")
+  }
+
+  /**
+   * Documentation for a template function: the annotation's `doc` argument when present,
+   * otherwise the function's KDoc.
+   */
+  private fun functionDoc(function: KSFunctionDeclaration): String {
+    val annotated =
+      when {
+        function.hasAnnotation(Annotations.ActionEnd) ->
+          annotationStringArg(function, Annotations.ActionEnd, "doc")
+        function.hasAnnotation(Annotations.ToAction) ->
+          annotationStringArg(function, Annotations.ToAction, "doc")
+        else -> ""
+      }
+    return annotated.ifBlank { function.docString?.trim().orEmpty() }.trim()
+  }
+
+  /** `, doc = "..."` for a binder call, or `""` when the function has no documentation. */
+  private fun cialloDocArg(function: KSFunctionDeclaration): String {
+    val doc = functionDoc(function)
+    if (doc.isEmpty()) return ""
+    return ", doc = " + kotlinStringLiteral(doc)
+  }
+
+  /** A Kotlin double-quoted string literal with escapes for quotes, backslashes and newlines. */
+  private fun kotlinStringLiteral(value: String): String {
+    val escaped =
+      buildString {
+        for (ch in value) {
+          when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '$' -> append("\\$")
+            else -> append(ch)
+          }
+        }
+      }
+    return "\"$escaped\""
+  }
+
+  /** KDoc lines for generated Kotlin declarations, or `""` when there is no documentation. */
+  private fun kdocBlock(doc: String, indent: String = "  "): String {
+    if (doc.isEmpty()) return ""
+    val lines = doc.lines().map { it.trimEnd() }
+    if (lines.size == 1) return "$indent/** ${lines[0]} */\n"
+    return buildString {
+      appendLine("$indent/**")
+      lines.forEach { line ->
+        appendLine(if (line.isEmpty()) "$indent *" else "$indent * $line")
+      }
+      appendLine("$indent */")
+    }
+  }
+
+  private fun annotationStringArg(
+    symbol: KSAnnotated,
+    annotationFqName: String,
+    name: String,
+  ): String {
+    val value =
+      annotation(symbol, annotationFqName)
+        ?.arguments
+        ?.firstOrNull { it.name?.asString() == name }
+        ?.value
+    return value as? String ?: ""
   }
 
   private fun cialloDefaults(function: KSFunctionDeclaration): List<String> =
@@ -370,11 +441,13 @@ class TemplateApiProcessor(
         val receiverAlias = function.extensionReceiver?.resolve()?.actionableAlias(aliases)
         val returnAlias = function.returnType?.resolve()?.actionableAlias(aliases)
 
+        val doc = functionDoc(function)
         // @ToAction: make a receiver action callable before its position is known.
         if (function.hasAnnotation(Annotations.ToAction) && receiverAlias != null) {
           val resultType = returnAlias?.name ?: renderKotlinType(function.returnType, typeParams)
           val key = "creator:$name(${function.parameters.joinToString { paramKey(it) }})"
           if (seen.add(key)) {
+            body.append(kdocBlock(doc))
             body.appendLine("  fun $name($params): ${receiverAlias.name}Action<$resultType> =")
             body.appendLine("    { this.$name($args) }")
             body.appendLine()
@@ -390,6 +463,7 @@ class TemplateApiProcessor(
           val key =
             "apply:${returnAlias.name}:$name(${function.parameters.joinToString { paramKey(it) }})"
           if (seen.add(key)) {
+            body.append(kdocBlock(doc))
             body.appendLine("  fun <Res> ${returnAlias.name}Action<Res>.$name($params) =")
             body.appendLine("    this@$targetName.$name($args).run(this)")
             body.appendLine()
@@ -397,12 +471,14 @@ class TemplateApiProcessor(
         }
       }
 
+    val templateDoc = template.docString?.trim().orEmpty()
     val text = buildString {
       appendLine(
         "// Generated by PeroxiCore KSP from ${template.simpleName.asString()}. Do not edit."
       )
       appendLine("package $targetPackage")
       appendLine()
+      if (templateDoc.isNotEmpty()) append(kdocBlock(templateDoc, indent = ""))
       markers.forEach { appendLine("@$it") }
       appendLine("interface $targetName : $superType {")
       if (aliases.isEmpty() && body.isBlank()) {

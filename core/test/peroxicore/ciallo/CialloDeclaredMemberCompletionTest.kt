@@ -91,4 +91,24 @@ class CialloDeclaredMemberCompletionTest {
         .single { it.label == "@n" }
     assertEquals("int", completion.detail)
   }
+
+  @Test
+  fun receiverAssignmentDeclaresTheTarget() {
+    assertTrue(complete("3 localTo @n\n@n").any { it == "@n" }, "")
+    val names = complete("3 localTo @n\n@n.")
+    assertTrue("@n.add" in names, names.toString())
+    assertTrue("@n.upper" !in names, names.toString())
+  }
+
+  @Test
+  fun mountToAndSetToWorkTheSameWay() {
+    assertTrue("@s.upper" in complete("\"hi\" mountTo @s\n@s.").toString(), "")
+    assertTrue("@s.upper" in complete("\"hi\" setTo @s\n@s.").toString(), "")
+  }
+
+  @Test
+  fun dottedReceiverAssignmentDeclaresTheTarget() {
+    val names = complete("3.mountTo(@n)\n@n.")
+    assertTrue("@n.add" in names, names.toString())
+  }
 }

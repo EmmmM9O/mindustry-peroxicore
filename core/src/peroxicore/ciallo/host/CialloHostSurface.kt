@@ -36,6 +36,10 @@ class CialloHostSurface @JvmOverloads constructor(
   val functionReturns: Map<String, List<String>> = emptyMap(),
   /** Receiver type alias to member name to every alias that member's overloads return. */
   val memberReturns: Map<String, Map<String, List<String>>> = emptyMap(),
+  /** Free function name to its documentation text, shown in the completion detail tip. */
+  val functionDocs: Map<String, String> = emptyMap(),
+  /** Receiver type alias to member name to its documentation text. */
+  val memberDocs: Map<String, Map<String, String>> = emptyMap(),
 ) {
   /** Rendered signatures for a host free function, e.g. `at(x, y)`. */
   fun functionSignatures(name: String): List<String> = render(functions[name].orEmpty())
@@ -59,6 +63,12 @@ class CialloHostSurface @JvmOverloads constructor(
   /** The [CialloHostParam]s of one overload, for tooltips. */
   fun functionParams(name: String): List<List<CialloHostParam>> = functions[name].orEmpty()
 
+  /** Documentation of a host free function, or `""`. */
+  fun functionDoc(name: String): String = functionDocs[name].orEmpty()
+
+  /** Documentation of a member, or `""`. */
+  fun memberDoc(typeName: String, name: String): String = memberDocs[typeName]?.get(name).orEmpty()
+
   /**
    * This surface plus [other], later entries winning per name.
    *
@@ -78,6 +88,11 @@ class CialloHostSurface @JvmOverloads constructor(
       memberReturns =
         (memberReturns.keys + other.memberReturns.keys).associateWith { typeName ->
           mergeByName(memberReturns[typeName].orEmpty(), other.memberReturns[typeName].orEmpty())
+        },
+      functionDocs = functionDocs + other.functionDocs,
+      memberDocs =
+        (memberDocs.keys + other.memberDocs.keys).associateWith { typeName ->
+          memberDocs[typeName].orEmpty() + other.memberDocs[typeName].orEmpty()
         },
     )
 

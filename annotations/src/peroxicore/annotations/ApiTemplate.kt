@@ -61,6 +61,8 @@ annotation class Actionable(
 @Retention(AnnotationRetention.BINARY)
 annotation class ActionEnd(
   val defaults: Array<String> = [],
+  /** Documentation for the generated API/Ciallo binding; overrides the function's KDoc. */
+  val doc: String = "",
 )
 
 /**
@@ -76,4 +78,6 @@ annotation class ActionEnd(
 @Retention(AnnotationRetention.BINARY)
 annotation class ToAction(
   val defaults: Array<String> = [],
+  /** Documentation for the generated API/Ciallo binding; overrides the function's KDoc. */
+  val doc: String = "",
 )

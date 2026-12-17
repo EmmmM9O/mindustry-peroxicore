@@ -196,6 +196,15 @@ class CialloEditorCompleter @JvmOverloads constructor(
             continue
           }
           val name = source.substring(nameStart, nameEnd)
+          // Receiver-first declarations (`value localTo @x` / `value.mountTo(@x)`) name their
+          // target after the operator, so the type comes from the receiver before it.
+          if (name in RECEIVER_ASSIGNMENTS) {
+            readReceiverDeclaration(source, nameStart, nameEnd)?.let { (target, receiver) ->
+              names[target] = inferExpressionType(receiver)
+            }
+            index = nameEnd
+            continue
+          }
           // A dotted path is a member access, not a declaration head.
           var after = nameEnd
           while (after < source.length && (source[after] == ' ' || source[after] == '\t')) after++
@@ -225,6 +234,45 @@ class CialloEditorCompleter @JvmOverloads constructor(
   }
 
   /**
+   * The declared target and the receiver expression of a `value localTo @x` / `mountTo` / `setTo`
+   * (dotted spelling `value.mountTo(@x)` included), or `null` when the operator is not followed by
+   * a simple name literal.
+   *
+   * [operatorStart] is the offset of `localTo`/`mountTo`/`setTo`; [operatorEnd] just past it. The
+   * target might be `@x`, `x`, or a call argument such as `(@x)` or `(@x, true)`; only a simple
+   * name is understood, since that is all the interpreter accepts.
+   */
+  private fun readReceiverDeclaration(
+    source: String,
+    operatorStart: Int,
+    operatorEnd: Int,
+  ): Pair<String, String>? {
+    val dotted = operatorStart > 0 && source[operatorStart - 1] == '.'
+    var index = operatorEnd
+    while (index < source.length && (source[index] == ' ' || source[index] == '\t')) index++
+    // Dotted spelling is a member call `value.mountTo(@x)`: the target is a parenthesised argument.
+    // The space-separated spelling takes the rest of the expression as the target (`@x`).
+    val targetText =
+      if (index < source.length && source[index] == '(') {
+        val close = skipParentheses(source, index).let { if (it < 0) -1 else it - 1 }
+        if (close < 0) return null
+        source.substring(index + 1, close).trim()
+      } else if (!dotted) {
+        readExpression(source, index).trim()
+      } else {
+        return null
+      }
+    val target = targetText.removePrefix("@")
+    if (target.isEmpty() || !target.all { isIdentifierChar(it) }) return null
+    val lineStart = source.lastIndexOf('\n', operatorStart - 1).let { if (it < 0) 0 else it + 1 }
+    // A receiver on the same line only; a statement may also be preceded by `{` or `;`.
+    val before = source.substring(lineStart, operatorStart).substringAfterLast('{').substringAfterLast(';').trimEnd()
+    val receiver = before.removeSuffix(".").trim().removePrefix("@").trim()
+    if (receiver.isEmpty()) return null
+    return target to receiver
+  }
+
+  /**
    * The static type of the expression starting at [start], as far as the scan can tell.
    *
    * Only the shapes whose type is unambiguous are resolved:
@@ -237,7 +285,11 @@ class CialloEditorCompleter @JvmOverloads constructor(
    */
   private fun inferAssignmentType(source: String, start: Int): CialloStaticType {
     if (start >= source.length) return CialloStaticType.UNKNOWN
-    val expr = readExpression(source, start)
+    return inferExpressionType(readExpression(source, start))
+  }
+
+  /** [inferAssignmentType] for an already-extracted expression text. */
+  private fun inferExpressionType(expr: String): CialloStaticType {
     CialloStaticType.ofLiteral(expr)?.let { return it }
 
     val text = expr.trim()
@@ -624,6 +676,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
           replaceEnd = caret,
           detail = surface.memberSignatures(typeName, name).joinToString(" | "),
           kind = CodeCompletionKind.FIELD,
+          documentation = surface.memberDoc(typeName, name),
         ),
       )
     }
@@ -826,6 +879,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
           replaceEnd = caret,
           detail = overloads.joinToString(" | ") { render(it) },
           kind = CodeCompletionKind.FUNCTION,
+          documentation = environment.hostSurface.functionDoc(name),
         ),
       )
     }
@@ -931,6 +985,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
           detail = template.detail,
           label = template.label,
           kind = CodeCompletionKind.SNIPPET,
+          documentation = template.documentation,
           caretOffset = template.caretOffset.coerceIn(0, template.insert.length),
         )
     }

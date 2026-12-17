@@ -59,6 +59,52 @@ open class PCodeArea @JvmOverloads constructor(
       invalidateHierarchy()
     }
 
+  /** Whether [CodeLanguage.diagnostics] runs over the current text. */
+  var checkDiagnostics: Boolean = true
+    set(value) {
+      field = value
+      diagnosticsDirty = true
+    }
+
+  /** Draws a breadcrumb bar on top of the code showing the enclosing structure. */
+  var structureBar: Boolean = true
+    set(value) {
+      field = value
+      invalidateHierarchy()
+      sizeChanged()
+    }
+
+  /** Whether the structure breadcrumb (when [structureBar] is on) is computed. */
+  var checkStructure: Boolean = true
+    set(value) {
+      field = value
+      structureDirty = true
+    }
+
+  /**
+   * Problems the language's [CodeLanguage.diagnostics] reported for the current text.
+   *
+   * Lines with a problem are tinted red and their line number turns red; the first problem (or
+   * the one on the caret line) is also shown in the status bar.
+   */
+  var diagnostics: List<CodeDiagnostic> = emptyList()
+    private set
+
+  private var diagnosticsDirty = true
+  private var lastDiagnosedText: String? = null
+
+  /** Breadcrumb segments for the caret line, e.g. `frame`, `ifTrue`, `print`. */
+  var structurePath: List<String> = emptyList()
+    private set
+
+  /** Floating tip shown while hovering an error line. */
+  private var diagnosticTip: Table? = null
+  private var diagnosticTipLine: Int = -1
+
+  private var structureDirty = true
+  private var lastStructuredText: String? = null
+  private var lastStructureLine: Int = -1
+
   /**
    * Metrics and drawing back end. Swapping it re-lays-out the text, so an editor can switch
    * between arc fonts and the LWJGL shaping pipeline at runtime.
@@ -186,6 +232,20 @@ open class PCodeArea @JvmOverloads constructor(
   /** Index of the highlighted candidate, or -1 when the popup is closed. */
   val completionSelectedIndex: Int get() = completionPopup?.selected ?: -1
 
+  /** Maximum undo/redo history length. */
+  var maxUndoSteps: Int = 200
+
+  private data class EditSnapshot(val text: String, val cursor: Int)
+
+  private val undoStack = ArrayDeque<EditSnapshot>()
+  private val redoStack = ArrayDeque<EditSnapshot>()
+  private var latestSnapshot: EditSnapshot? = null
+  private var restoringEdit = false
+  private var lastEditTime = 0L
+
+  val canUndo: Boolean get() = undoStack.isNotEmpty()
+  val canRedo: Boolean get() = redoStack.isNotEmpty()
+
   init {
     // On Android arc's TextField opens a small "text input" popup (its `addInputDialog`) instead of
     // letting you edit in place. A code editor needs the full-area behaviour — caret, selection and
@@ -201,6 +261,16 @@ open class PCodeArea @JvmOverloads constructor(
           // An explicit request always re-enables the popup.
           completionDismissed = false
           return consume(event, showCompletion())
+        }
+        if (Core.input.ctrl() && keycode == KeyCode.z) {
+          if (Core.input.shift()) redo() else undo()
+          consume(event)
+          return true
+        }
+        if (Core.input.ctrl() && keycode == KeyCode.y) {
+          redo()
+          consume(event)
+          return true
         }
 
         if (completionPopup != null) {
@@ -288,7 +358,32 @@ open class PCodeArea @JvmOverloads constructor(
     changed {
       invalidateHighlight()
       invalidateLayout()
+      recordEdit()
+      // The tip is anchored to a line of the old text; drop it so a stale message never lingers.
+      hideDiagnosticTip()
     }
+
+    // Hovering an error line shows the full diagnostic in a floating tip after the line.
+    addListener(
+      object : InputListener() {
+        override fun mouseMoved(event: InputEvent, x: Float, y: Float): Boolean {
+          val line = lineAtLocalY(y)
+          val diagnostic = diagnostics.firstOrNull { it.line == line }
+          if (diagnostic == null) {
+            hideDiagnosticTip()
+          } else {
+            showDiagnosticTip(diagnostic, line)
+          }
+          return false
+        }
+
+        override fun exit(event: InputEvent, x: Float, y: Float, pointer: Int, toActor: Element) {
+          hideDiagnosticTip()
+        }
+      }
+    )
+
+    latestSnapshot = EditSnapshot(text, getCursorPosition())
 
     // A popup anchored to the caret is meaningless once the editor loses focus or leaves the
     // scene (its dialog closed, a tab switched, …).
@@ -303,7 +398,17 @@ open class PCodeArea @JvmOverloads constructor(
 
   override fun setScene(stage: Scene?) {
     super.setScene(stage)
-    if (stage == null) hideCompletion()
+    if (stage == null) {
+      hideCompletion()
+      hideDiagnosticTip()
+    }
+  }
+
+  /** Overrides the public cursor setter to keep the undo snapshot's caret in step. */
+  override fun setCursorPosition(cursorPosition: Int) {
+    super.setCursorPosition(cursorPosition)
+    latestSnapshot?.let { latestSnapshot = it.copy(cursor = cursor) }
+    hideDiagnosticTip()
   }
 
   /**
@@ -483,6 +588,65 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   /**
+   * Records the current text/caret as an undo step, unless the change happened while restoring
+   * an earlier step.
+   *
+   * Typing within [UNDO_COALESCE_MS] of the previous edit replaces the top step, so a burst of
+   * characters undoes as one edit rather than one character at a time.
+   */
+  private fun recordEdit() {
+    if (restoringEdit) return
+    val snapshot = EditSnapshot(text, getCursorPosition())
+    if (snapshot.text == latestSnapshot?.text) {
+      // Only the caret moved; keep the undo step's caret current for the next restore.
+      latestSnapshot = snapshot
+      return
+    }
+    val now = System.currentTimeMillis()
+    if (latestSnapshot != null && now - lastEditTime > UNDO_COALESCE_MS) {
+      // A fresh edit burst: the state before it becomes the undo target.
+      undoStack.addLast(latestSnapshot!!)
+      if (undoStack.size > maxUndoSteps) undoStack.removeFirst()
+      redoStack.clear()
+    } else if (undoStack.isNotEmpty()) {
+      // Continuing the same burst: no extra step, but new typing invalidates redo.
+      redoStack.clear()
+    }
+    latestSnapshot = snapshot
+    lastEditTime = now
+  }
+
+  /** Restores the previous edit step and pushes the current state onto the redo stack. */
+  fun undo(): Boolean {
+    val target = undoStack.removeLastOrNull() ?: return false
+    redoStack.addLast(EditSnapshot(text, getCursorPosition()))
+    applySnapshot(target)
+    lastEditTime = 0L
+    return true
+  }
+
+  /** Re-applies the most recently undone edit. */
+  fun redo(): Boolean {
+    val target = redoStack.removeLastOrNull() ?: return false
+    undoStack.addLast(EditSnapshot(text, getCursorPosition()))
+    applySnapshot(target)
+    lastEditTime = 0L
+    return true
+  }
+
+  private fun applySnapshot(snapshot: EditSnapshot) {
+    restoringEdit = true
+    try {
+      if (text != snapshot.text) setText(snapshot.text)
+      setCursorPosition(snapshot.cursor.coerceIn(0, text.length))
+      firstLineShowing = firstLineShowing.coerceIn(0, (visibleLineCount - linesShowing).coerceAtLeast(0))
+      latestSnapshot = snapshot
+    } finally {
+      restoringEdit = false
+    }
+  }
+
+  /**
    * Feeds one printable [character] through the same path as a physical key press.
    *
    * Used by on-screen keyboards (mobile users have no hardware keys for brackets or Tab), so the
@@ -591,6 +755,9 @@ open class PCodeArea @JvmOverloads constructor(
   /** Marks the highlight cache stale; recomputed on the next draw. */
   open fun invalidateHighlight() {
     highlightDirty = true
+    diagnosticsDirty = true
+    structureDirty = true
+    hideDiagnosticTip()
     hideCompletion()
   }
 
@@ -607,6 +774,104 @@ open class PCodeArea @JvmOverloads constructor(
     tokens = if (highlight) language.highlighter?.highlight(text) ?: emptyList() else emptyList()
     invalidateLayout()
   }
+
+  /** Re-runs the language's diagnostics when the text or language changed. */
+  protected fun refreshDiagnostics() {
+    if (!diagnosticsDirty && lastDiagnosedText == text) return
+    diagnosticsDirty = false
+    lastDiagnosedText = text
+    val reporter = language.diagnostics
+    diagnostics =
+      if (checkDiagnostics && reporter != null) {
+        try {
+          reporter.diagnose(text)
+        } catch (_: Throwable) {
+          emptyList()
+        }
+      } else {
+        emptyList()
+      }
+    if (diagnosticTip != null && diagnostics.none { it.line == diagnosticTipLine }) {
+      hideDiagnosticTip()
+    }
+  }
+
+  /** Row index under a local y, in the same space as [letterUnderCursor]. */
+  private fun lineAtLocalY(y: Float): Int {
+    val top = getTextY(style.font, currentBackground())
+    val line = firstLineShowing + kotlin.math.floor((top - y) / renderer.lineHeight).toInt()
+    return line.coerceIn(0, (visibleLineCount - 1).coerceAtLeast(0))
+  }
+
+  /**
+   * Shows the full diagnostic of [line] in a floating tip just after the line.
+   *
+   * Built as its own scene actor (like the completion popup) so it is never clipped by the editor
+   * and does not disturb keyboard focus. The tip is positioned at the end of the line's text, on
+   * the same row.
+   */
+  private fun showDiagnosticTip(diagnostic: CodeDiagnostic, line: Int) {
+    val stage = scene ?: return
+    if (diagnosticTip != null && diagnosticTipLine == line) return
+    hideDiagnosticTip()
+    val tip =
+      Table(Styles.black8).apply {
+        touchable = Touchable.disabled
+        margin(4f)
+        left()
+        add("第 ${line + 1} 行").color(ERROR).left().row()
+        add(diagnostic.message).color(Color.white).left().wrap().width(DIAGNOSTIC_TIP_WIDTH_DP).row()
+      }
+    tip.pack()
+    stage.add(tip)
+    diagnosticTip = tip
+    diagnosticTipLine = line
+
+    val background = currentBackground()
+    val bgLeft = background?.leftWidth ?: 0f
+    val bgTop = background?.topHeight ?: 0f
+    val lineWidth = renderer.measureText(text.substring(lineStart(line), lineEnd(line)))
+    // Local x of the line end in the same space TextArea draws at (x + bgLeft + textOffset +
+    // gutter + glyphs), then converted to stage coordinates so the tip is a scene sibling.
+    val localX = bgLeft + textOffset + gutterWidth + lineWidth + Scl.scl(8f)
+    val localY = height - bgTop - (if (structureBar) structureBarHeight else 0f) - (line - firstLineShowing) * renderer.lineHeight - renderer.lineHeight / 2f
+    val stagePoint = localToStageCoordinates(Tmp.v1.set(localX, localY))
+    val tipX = stagePoint.x.coerceIn(Scl.scl(4f), (stage.width - tip.width - Scl.scl(4f)).coerceAtLeast(Scl.scl(4f)))
+    val tipY = (stagePoint.y - tip.height / 2f).coerceIn(Scl.scl(4f), (stage.height - tip.height - Scl.scl(4f)).coerceAtLeast(Scl.scl(4f)))
+    tip.setPosition(tipX, tipY)
+  }
+
+  private fun hideDiagnosticTip() {
+    diagnosticTip?.remove()
+    diagnosticTip = null
+    diagnosticTipLine = -1
+  }
+
+  /** Recomputes the breadcrumb for the caret line when the text or caret line changed. */
+  protected fun refreshStructure() {
+    if (!structureDirty && lastStructuredText == text && lastStructureLine == cursorLine) return
+    structureDirty = false
+    lastStructuredText = text
+    lastStructureLine = cursorLine
+    val provider = language.structure
+    structurePath =
+      if (checkStructure && provider != null) {
+        try {
+          provider.structureAt(text, cursorLine)
+        } catch (_: Throwable) {
+          emptyList()
+        }
+      } else {
+        emptyList()
+      }
+  }
+
+  /** Whether [line] has at least one diagnostic, for the gutter/row tint. */
+  protected fun hasDiagnostic(line: Int): Boolean = diagnostics.any { it.line == line }
+
+  /** The first diagnostic on [line], or the first overall, for the status bar message. */
+  protected fun diagnosticFor(line: Int): CodeDiagnostic? =
+    diagnostics.firstOrNull { it.line == line } ?: diagnostics.firstOrNull()
 
   protected fun refreshLayout() {
     if (!layoutDirty && lastLaidOutText == text) return
@@ -859,9 +1124,18 @@ open class PCodeArea @JvmOverloads constructor(
     val lineHeight = renderer.lineHeight
     val padded = visibleLineCount * lineHeight
     val bg = style.background
-    val bars = if (statusBar) statusBarHeight else 0f
+    val bars = (if (statusBar) statusBarHeight else 0f) + (if (structureBar) structureBarHeight else 0f)
     return if (bg == null) padded + lineHeight + bars else padded + bg.topHeight + bg.bottomHeight + bars
   }
+
+  /**
+   * Shifts the text block down by the structure bar so line 0 starts below it.
+   *
+   * The bottom status bar is handled inside the drawn bounds instead; the top bar needs this shift
+   * because text is laid out from the top edge.
+   */
+  override fun getTextY(font: Font, background: Drawable?): Float =
+    super.getTextY(font, background) - (if (structureBar) structureBarHeight else 0f)
 
   override fun getPrefWidth(): Float {
     // Follow the widest line, so long code is wide instead of wrapping.
@@ -879,11 +1153,11 @@ open class PCodeArea @JvmOverloads constructor(
    */
   override fun sizeChanged() {
     super.sizeChanged()
-    if (!statusBar) return
     val background = style.background
-    val available =
-      height - statusBarHeight -
-        (background?.bottomHeight ?: 0f) - (background?.topHeight ?: 0f)
+    val chrome =
+      (if (statusBar) statusBarHeight else 0f) + (if (structureBar) structureBarHeight else 0f)
+    if (chrome <= 0f) return
+    val available = height - chrome - (background?.bottomHeight ?: 0f) - (background?.topHeight ?: 0f)
     linesShowing = (available / renderer.lineHeight).toInt().coerceAtLeast(0)
   }
 
@@ -907,6 +1181,10 @@ open class PCodeArea @JvmOverloads constructor(
   protected val statusBarHeight: Float
     get() = (renderer.lineHeight + Scl.scl(8f)).coerceAtLeast(Scl.scl(20f))
 
+  /** Height of the top structure breadcrumb strip. */
+  protected val structureBarHeight: Float
+    get() = (renderer.lineHeight + Scl.scl(8f)).coerceAtLeast(Scl.scl(20f))
+
   /**
    * Draws the code area.
    *
@@ -917,10 +1195,13 @@ open class PCodeArea @JvmOverloads constructor(
    */
   override fun draw() {
     refreshHighlight()
+    refreshDiagnostics()
+    refreshStructure()
     refreshLayout()
     super.draw()
     drawLineNumbers()
     drawStatusBar()
+    drawStructureBar()
     drawScrollBar()
   }
 
@@ -933,7 +1214,9 @@ open class PCodeArea @JvmOverloads constructor(
     y + (currentBackground()?.bottomHeight ?: 0f) + (if (statusBar) statusBarHeight else 0f)
 
   private fun scrollTrackHeight(): Float =
-    (height - scrollTrackBottom() + y - (currentBackground()?.topHeight ?: 0f)).coerceAtLeast(0f)
+    (height - scrollTrackBottom() + y - (currentBackground()?.topHeight ?: 0f) -
+        (if (structureBar) structureBarHeight else 0f))
+      .coerceAtLeast(0f)
 
   /**
    * Draws the scrollbar and its knob.
@@ -996,6 +1279,30 @@ open class PCodeArea @JvmOverloads constructor(
     firstLineShowing = (fromTop * maxFirst).toInt().coerceIn(0, maxFirst)
   }
 
+  /**
+   * Tints every line carrying a diagnostic with a translucent red band.
+   *
+   * Drawn from [drawText] (after the field background, before the glyphs) so the text stays
+   * readable on top of the tint. The band spans the full editor width, not just the text, so a
+   * short error line is still obvious in the gutter.
+   */
+  protected fun drawDiagnosticLines(y: Float) {
+    if (!checkDiagnostics || diagnostics.isEmpty()) return
+    val lineHeight = renderer.lineHeight
+    val first = firstLineShowing
+    val last = (first + linesShowing).coerceAtMost(visibleLineCount)
+    var drawn = false
+    for (line in first until last) {
+      if (!hasDiagnostic(line)) continue
+      val top = y - (line - first) * lineHeight
+      Draw.color(ERROR_LINE)
+      Draw.alpha(Draw.getColor().a * parentAlpha)
+      Fill.rect(this.x + width / 2f, top - lineHeight / 2f, width, lineHeight)
+      drawn = true
+    }
+    if (drawn) Draw.color()
+  }
+
   /** One faint vertical guide per indent level, for visible lines only. */
   protected fun drawIndentGuides() {
     if (!indentGuides) return
@@ -1054,7 +1361,12 @@ open class PCodeArea @JvmOverloads constructor(
     for (line in first until last) {
       val label = (line + 1).toString()
       val width = renderer.measureText(label)
-      val color = if (line == cursorLine) active else normal
+      val color =
+        when {
+          hasDiagnostic(line) -> ERROR
+          line == cursorLine -> active
+          else -> normal
+        }
       renderer.drawText(label, right - width, top - (line - first) * lineHeight, color)
     }
 
@@ -1064,6 +1376,50 @@ open class PCodeArea @JvmOverloads constructor(
     Lines.stroke(Scl.scl(1f))
     val dividerX = x + bgLeft + gutterWidth - GUTTER_PADDING / 2f
     Lines.line(dividerX, y + (background?.bottomHeight ?: 0f), dividerX, y + height - (background?.topHeight ?: 0f))
+    Draw.color()
+  }
+
+  /**
+   * Top strip showing the enclosing code structure as a breadcrumb (`frame > ifTrue > at`).
+   *
+   * Drawn after `super.draw()` because the text area shifted down by [getTextY] leaves this strip
+   * empty; the bar paints its own backdrop and hairline like the status bar.
+   */
+  protected fun drawStructureBar() {
+    if (!structureBar) return
+
+    val background = currentBackground()
+    val bgLeft = background?.leftWidth ?: 0f
+    val bgRight = background?.rightWidth ?: 0f
+    val bgTop = background?.topHeight ?: 0f
+    val barHeight = structureBarHeight
+    val barLeft = x + bgLeft
+    val barWidth = (width - bgLeft - bgRight).coerceAtLeast(0f)
+    val barTop = y + height - bgTop
+    val barBottom = barTop - barHeight
+
+    Draw.color(language.palette.background ?: Color.black)
+    Draw.alpha(Draw.getColor().a * 0.7f * parentAlpha)
+    Fill.rect(barLeft + barWidth / 2f, barBottom + barHeight / 2f, barWidth, barHeight)
+
+    Draw.color(language.palette.comment ?: Color.gray)
+    Draw.alpha(Draw.getColor().a * 0.25f * parentAlpha)
+    Lines.stroke(Scl.scl(1f))
+    Lines.line(barLeft, barBottom, barLeft + barWidth, barBottom)
+
+    if (structurePath.isEmpty()) {
+      Draw.color()
+      return
+    }
+    val text = structurePath.joinToString(" > ")
+    val color = language.palette.comment ?: Color.lightGray
+    val capHeight = renderer.capHeight
+    val textTop = barBottom + (barHeight + capHeight) / 2f
+    val usable = barWidth - GUTTER_PADDING * 2f
+    val fitted =
+      if (renderer.measureText(text) <= usable) text
+      else fitStatusText(text, usable)
+    renderer.drawText(fitted, barLeft + GUTTER_PADDING, textTop, color)
     Draw.color()
   }
 
@@ -1114,6 +1470,25 @@ open class PCodeArea @JvmOverloads constructor(
     val capHeight = renderer.capHeight
     val textTop = barBottom + (barHeight + capHeight) / 2f
     renderer.drawText(info, barLeft + GUTTER_PADDING, textTop, color)
+
+    // Error count sits on the right edge, with the active line's message just left of it.
+    val countText = if (diagnostics.isEmpty()) "0 errors" else "${diagnostics.size} errors"
+    val countWidth = renderer.measureText(countText)
+    val right = barLeft + barWidth - GUTTER_PADDING
+    val countLeft = right - countWidth
+    renderer.drawText(countText, countLeft, textTop, if (diagnostics.isEmpty()) color else ERROR)
+
+    // The active line's diagnostic wins; otherwise show the first problem in the buffer.
+    diagnosticFor(cursorLine)?.let { diagnostic ->
+      val message = "! " + diagnostic.message
+      val infoWidth = renderer.measureText(info)
+      val available = countLeft - Scl.scl(10f) - (barLeft + GUTTER_PADDING + infoWidth) - Scl.scl(8f)
+      if (available > Scl.scl(20f)) {
+        val fitted = fitStatusText(message, available)
+        val messageWidth = renderer.measureText(fitted)
+        renderer.drawText(fitted, countLeft - Scl.scl(10f) - messageWidth, textTop, ERROR)
+      }
+    }
     Draw.color()
   }
 
@@ -1122,6 +1497,14 @@ open class PCodeArea @JvmOverloads constructor(
     val row = cursorLine + 1
     val column = (cursor - lineStart(cursorLine)).coerceAtLeast(0) + 1
     return row to column
+  }
+
+  /** Trims [text] with a trailing ellipsis so it fits within [maxWidth] in the status bar. */
+  private fun fitStatusText(text: String, maxWidth: Float): String {
+    if (renderer.measureText(text) <= maxWidth) return text
+    var end = text.length
+    while (end > 1 && renderer.measureText(text.substring(0, end) + "…") > maxWidth) end--
+    return text.substring(0, end).trimEnd() + "…"
   }
 
   /**
@@ -1153,7 +1536,8 @@ open class PCodeArea @JvmOverloads constructor(
    * keeps working.
    */
   override fun drawText(font: Font, x: Float, y: Float) {
-    // Runs after the background and before the glyphs, the only correct slot for the guides.
+    // Runs after the background and before the glyphs, the only correct slots for the tint and guides.
+    drawDiagnosticLines(y)
     drawIndentGuides()
 
     val shifted = x + gutterWidth
@@ -1161,11 +1545,40 @@ open class PCodeArea @JvmOverloads constructor(
     val layout = codeLayout
     if (r is ArcCodeTextRenderer || layout == null) {
       drawWithArcFont(font, shifted, y)
+      drawDiagnosticInline(shifted, y)
       return
     }
     val first = firstLineShowing
     val last = (first + linesShowing).coerceAtMost(visibleLineCount)
     r.draw(layout, shifted, y, first, last)
+    drawDiagnosticInline(shifted, y)
+  }
+
+  /**
+   * Draws a short diagnostic message inline at the end of each visible error line.
+   *
+   * The full message is available in the hover tip; this only marks the line with a compact,
+   * truncated hint so the error is visible without moving the pointer. [x] is the text origin
+   * (already past the gutter), [y] the cap top of the first visible line.
+   */
+  protected fun drawDiagnosticInline(x: Float, y: Float) {
+    if (!checkDiagnostics || diagnostics.isEmpty()) return
+    val lineHeight = renderer.lineHeight
+    val first = firstLineShowing
+    val last = (first + linesShowing).coerceAtMost(visibleLineCount)
+    val rightLimit = this.x + width - GUTTER_PADDING
+    for (line in first until last) {
+      val diagnostic = diagnostics.firstOrNull { it.line == line } ?: continue
+      val lineWidth = renderer.measureText(text.substring(lineStart(line), lineEnd(line)))
+      val startX = x + lineWidth + Scl.scl(14f)
+      val available = rightLimit - startX
+      if (available <= Scl.scl(16f)) continue
+      val label = "! " + diagnostic.message
+      val fitted = fitStatusText(label, available)
+      val top = y - (line - first) * lineHeight
+      renderer.drawText(fitted, startX, top, ERROR)
+    }
+    Draw.color()
   }
 
   /** arc bitmap-font path, with per-character highlight colors from the token list. */
@@ -1375,6 +1788,7 @@ open class PCodeArea @JvmOverloads constructor(
       private set
 
     private var root: Table? = null
+    private var detail: Table? = null
     private val rowTables = ArrayList<Table>(items.size)
     private var rows: Table? = null
     private var pane: ScrollPane? = null
@@ -1411,20 +1825,30 @@ open class PCodeArea @JvmOverloads constructor(
 
       popup.pack()
       scene.add(popup)
+      val tip = buildDetail()
+      detail = tip
+      if (tip != null) scene.add(tip)
       position()
       applySelectionBackground()
       scrollToSelected()
+      refreshDetail()
       return true
     }
 
     /** Moves the highlight by [delta] rows (wrapping) and keeps it visible. */
     fun move(delta: Int) {
       if (items.isEmpty()) return
-      val previous = selected
-      selected = Math.floorMod(selected + delta, items.size)
-      rowTables.getOrNull(previous)?.background(null)
-      applySelectionBackground()
+      select(Math.floorMod(selected + delta, items.size))
       scrollToSelected()
+    }
+
+    /** Highlights [index] and updates the detail tip. */
+    private fun select(index: Int) {
+      if (index !in items.indices || index == selected) return
+      rowTables.getOrNull(selected)?.background(null)
+      selected = index
+      applySelectionBackground()
+      refreshDetail()
     }
 
     /** The highlighted candidate, or `null` when the popup holds nothing. */
@@ -1433,7 +1857,9 @@ open class PCodeArea @JvmOverloads constructor(
     fun hide() {
       // The editor keeps keyboard focus; the popup is only a sibling in the scene.
       root?.remove()
+      detail?.remove()
       root = null
+      detail = null
       rows = null
       pane = null
       stage = null
@@ -1446,6 +1872,9 @@ open class PCodeArea @JvmOverloads constructor(
           touchable = Touchable.enabled
           // Clicking a row accepts it without moving keyboard focus off the editor.
           clicked { onPick(item) }
+          // Hovering a row makes it the current candidate, so the floating detail follows the
+          // mouse as well as the keyboard.
+          hovered { select(index) }
         }
 
       row.add(item.kind.badge.toString()).color(kindColor(item.kind)).padLeft(7f).padRight(7f)
@@ -1456,6 +1885,44 @@ open class PCodeArea @JvmOverloads constructor(
 
       list.add(row).growX().height(ROW_HEIGHT_DP).row()
       return row
+    }
+
+    /** Builds the floating detail tip; null when no candidate carries extra information. */
+    private fun buildDetail(): Table? {
+      if (items.none { it.hasDetail }) return null
+      return Table(Styles.black8).apply {
+        touchable = Touchable.disabled
+        margin(4f)
+        left()
+        visible = false
+      }
+    }
+
+    private val CodeCompletion.hasDetail: Boolean
+      get() = detail.isNotEmpty() || documentation.isNotEmpty() || text != label
+
+    /** Fills the detail tip for the highlighted candidate and shows/hides it accordingly. */
+    private fun refreshDetail() {
+      val tip = detail ?: return
+      val item = selectedItem()
+      tip.clearChildren()
+      if (item == null || !item.hasDetail) {
+        tip.visible = false
+        return
+      }
+      tip.add(item.label).color(kindColor(item.kind)).left().row()
+      if (item.detail.isNotEmpty()) {
+        tip.add(item.detail).color(Color.lightGray).left().wrap().width(TOOLTIP_WIDTH_DP).row()
+      }
+      if (item.documentation.isNotEmpty()) {
+        tip.add(item.documentation).color(Color.white).left().wrap().width(TOOLTIP_WIDTH_DP).row()
+      }
+      if (item.text != item.label) {
+        tip.add(item.text).color(Color.lightGray).left().wrap().width(TOOLTIP_WIDTH_DP).row()
+      }
+      tip.visible = true
+      tip.pack()
+      positionDetail()
     }
 
     /** Paints the highlighted row only, leaving the others transparent. */
@@ -1496,6 +1963,24 @@ open class PCodeArea @JvmOverloads constructor(
       popup.setPosition(x, y)
     }
 
+    /**
+     * Places the detail tip beside the list: to its right if that fits, otherwise to its left,
+     * and clamped inside the scene vertically.
+     */
+    private fun positionDetail() {
+      val tip = detail ?: return
+      val popup = root ?: return
+      val scene = stage ?: return
+      if (!tip.visible) return
+      val gap = Scl.scl(4f)
+      val right = popup.x + popup.width + gap
+      val x =
+        if (right + tip.width <= scene.width - gap) right
+        else (popup.x - gap - tip.width).coerceAtLeast(gap)
+      val y = popup.y.coerceIn(gap, (scene.height - tip.height - gap).coerceAtLeast(gap))
+      tip.setPosition(x, y)
+    }
+
     private fun kindColor(kind: CodeCompletionKind): Color =
       when (kind) {
         CodeCompletionKind.FUNCTION -> Color.valueOf("7aa2f7ff")
@@ -1517,12 +2002,27 @@ open class PCodeArea @JvmOverloads constructor(
 
       /** Height of one row in screen units, for scroll math. */
       val ROW_HEIGHT: Float = Scl.scl(ROW_HEIGHT_DP)
+
+      /** Width of the hover tip's wrapped text; [Cell.wrap] uses it as the label's line width. */
+      const val TOOLTIP_WIDTH_DP = 280f
     }
   }
 
   companion object {
     /** Horizontal padding inside the line-number gutter, and between gutter and code. */
     private const val GUTTER_PADDING = 8f
+
+    /** Opaque red used for error line numbers and status-bar messages. */
+    private val ERROR: Color = Color.valueOf("ff5555ff")
+
+    /** Translucent red band painted behind a line with a diagnostic. */
+    private val ERROR_LINE: Color = Color.valueOf("ff555538")
+
+    /** Wrap width of the hover diagnostic tip, in unscaled units. */
+    private const val DIAGNOSTIC_TIP_WIDTH_DP = 260f
+
+    /** Edits closer together than this are merged into one undo step. */
+    private const val UNDO_COALESCE_MS = 750L
 
     /**
      * Keys that move the caret, so an open completion list no longer matches the text at the

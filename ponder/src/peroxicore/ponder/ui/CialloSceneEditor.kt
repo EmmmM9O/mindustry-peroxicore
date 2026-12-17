@@ -68,6 +68,8 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
       }
 
       tool(Icon.playSmall, "运行并查看") { runScript() }
+      tool(Icon.undoSmall, "撤销 (Ctrl+Z)") { codeArea.undo() }
+      tool(Icon.redoSmall, "重做 (Ctrl+Y)") { codeArea.redo() }
       tool(Icon.saveSmall, "导出 .ciallo") { exportScript() }
       tool(Icon.downloadSmall, "导入 .ciallo") { importScript() }
       tool(Icon.refreshSmall, "格式化") { formatScript() }
