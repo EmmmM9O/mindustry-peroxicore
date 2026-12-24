@@ -2,7 +2,9 @@
 
 package peroxicore.ponder.api.dsl
 
-class Promise<R : Any, T> {
+import peroxicore.ciallo.host.*
+
+class Promise<R : Any, T> : CialloThenable {
   var done = false
   var value: T? = null
   lateinit var receiver: R
@@ -47,6 +49,10 @@ class Promise<R : Any, T> {
       }
     }
     if (done) callback?.invoke(receiver, value)
+  }
+
+  override fun cialloThen(action: (Any?) -> Unit) {
+    then { resolved -> action(resolved) }
   }
 
   fun resolve(

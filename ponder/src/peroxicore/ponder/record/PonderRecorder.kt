@@ -17,8 +17,10 @@ import mindustry.gen.*
 import mindustry.input.*
 import mindustry.type.*
 import mindustry.world.*
+import mindustry.world.blocks.*
 import mindustry.world.blocks.environment.*
 import peroxicore.*
+import peroxicore.scene.*
 import peroxicore.ponder.*
 import peroxicore.ponder.api.dsl.*
 import peroxicore.ponder.scene.*
@@ -44,6 +46,50 @@ sealed class RecordedAction(open val x: Int, open val y: Int) {
 
   data class Configure(override val x: Int, override val y: Int, val value: Any?) :
     RecordedAction(x, y)
+
+  /** A build plan added by the player (`Point.plan`). */
+  data class PlanAdd(
+    override val x: Int,
+    override val y: Int,
+    val block: String,
+    val rotation: Int,
+    val config: Any? = null,
+  ) : RecordedAction(x, y)
+
+  /** A build plan's config changed (`Point.configurePlan`); `null` is the empty config. */
+  data class PlanConfigure(override val x: Int, override val y: Int, val value: Any?) :
+    RecordedAction(x, y)
+
+  /** Building config UI opened at a tile (`Point.showConfig`). */
+  data class ShowConfig(override val x: Int, override val y: Int, val block: String? = null) :
+    RecordedAction(x, y)
+
+  /** Building config UI closed (`hideConfig`). */
+  data object HideConfig : RecordedAction(0, 0)
+
+  /**
+   * A UI click on an element reached through a structural path:
+   * `config child 5 child 5 click()`.
+   *
+   * [path] is the root (`config` / `dialog` / `ui`) plus child/find steps; [name] is the named
+   * Ponder control when the target was a named UI element. Local coordinates are only a fallback
+   * for elements that cannot be addressed structurally.
+   */
+  data class Click(
+    override val x: Int,
+    override val y: Int,
+    val root: String? = null,
+    val path: List<ClickStep> = emptyList(),
+    val name: String? = null,
+    val stageX: Float = 0f,
+    val stageY: Float = 0f,
+    val localX: Float = 0f,
+    val localY: Float = 0f,
+    val configLocal: Boolean = false,
+  ) : RecordedAction(x, y)
+
+  /** One structural step towards a clicked element. `kind`: `child`, `find`, `imageButton`, `textButton`. */
+  data class ClickStep(val kind: String, val index: Int = -1, val text: String? = null)
 }
 
 /** 一个关键帧：在 [tick] 时刻瞬间发生的一组改动。设置面板可以直接修改 [tick] 与 [icon]。 */
@@ -99,7 +145,7 @@ data class RecordedMap(
  * 1. [start]：通过 `PeroxiCore.input` 框选一个区域，区域内容作为场景初始地图；
  * 2. [pause]：冻结游戏时间（暂停游戏），此后的规划会记录进同一个关键帧；
  * 3. 玩家在暂停期间规划建筑、修改 config；
- * 4. [resume]：提交关键帧、把计划直接写进地图并恢复游戏时间；
+ * 4. [resume]：提交关键帧（建筑计划留在队列里让建造器慢慢造）并恢复游戏时间；
  * 5. 重复 2~4 多次后再次按 record，[end] 结束录制；
  * 6. [preview] 预览；[exporters] 负责导出（Kotlin 之外可以自由新增实现）。
  *
@@ -138,6 +184,43 @@ object PonderRecorder {
 
   /** 冻结开始时已存在的计划，不参与本次录制。 */
   private val baselinePlans = HashSet<BuildPlan>()
+
+  /** Baseline plans and their config at freeze start, so config edits on them are recorded. */
+  private val baselineConfigs = LinkedHashMap<BuildPlan, Any?>()
+
+  /** Plan set sampled on the previous update, for detecting additions and config changes. */
+  private val knownPlans = LinkedHashMap<BuildPlan, Any?>()
+
+  /** Config a new pending plan had when first observed, so later edits become PlanConfigure. */
+  private val initialPlanConfigs = LinkedHashMap<BuildPlan, Any?>()
+
+  /** UI operations captured while frozen (showConfig/hideConfig/clicks). */
+  private val passUiActions = mutableListOf<RecordedAction>()
+
+  /** Actions that happened while time was running (e.g. plans finished by the builder unit). */
+  private val resumedActions = mutableListOf<RecordedAction>()
+
+  /** Plans recorded in an earlier pass, waiting for the builder unit to finish them. */
+  private val awaitingBuilds = LinkedHashMap<Long, PendingPlanBuild>()
+
+  private data class PendingPlanBuild(
+    val x: Int,
+    val y: Int,
+    val block: String,
+    val rotation: Int,
+    val config: Any?,
+  )
+
+  /** Whether a building config panel is open (tracked to detect showConfig/hideConfig). */
+  private var uiConfigOpen = false
+
+  /** Modal dialogs opened while a config panel is open (building logic/message dialogs). */
+  private val trackedDialogs = java.util.IdentityHashMap<arc.scene.Element, Boolean>()
+
+  private val touchObserver = peroxicore.scene.SceneTouchObserver { target, stageX, stageY, _, _ ->
+    if (!active || !frozen || PonderCore.ponderEnv) return@SceneTouchObserver
+    recordClick(target, stageX, stageY)
+  }
 
   /** 冻结期间直接捕获的 config 改动。 */
   private val passActions = mutableListOf<RecordedAction>()
@@ -189,15 +272,234 @@ object PonderRecorder {
     initialized = true
     Events.run(Trigger.update) { update() }
     Events.on(ConfigEvent::class.java) { event -> onConfig(event) }
+    installObserver()
+  }
+
+  private fun installObserver() {
+    // `POCScene.addTouchObserver` is idempotent; retry until the scene replacement has happened.
+    (Core.scene as? peroxicore.scene.POCScene)?.addTouchObserver(touchObserver)
+  }
+
+  /**
+   * Records a click on [target] only when it belongs to Ponder-related UI: the currently shown
+   * building config table, a Ponder dialog control, or a dialog hosted inside the Ponder world.
+   * HUD clicks (resource bar, menus, blocks in the hotbar, ...) are ignored.
+   */
+  private fun recordClick(target: arc.scene.Element, stageX: Float, stageY: Float) {
+    val configTable = peroxicore.ponder.input.configTableOf(Vars.control.input.config)
+    if (configTable != null && target.isDescendantOf(configTable)) {
+      val path = structuralPath(configTable, target)
+      passUiActions +=
+        if (path != null && path.isNotEmpty()) {
+          RecordedAction.Click(0, 0, root = "config", path = path)
+        } else {
+          // The config table is rebuilt on every show, so child indices are usually stable; the
+          // local fallback still works for tables whose structure cannot be walked (scrolled).
+          val local = configTable.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
+          RecordedAction.Click(
+            0,
+            0,
+            root = "config",
+            configLocal = true,
+            localX = local.x,
+            localY = local.y,
+          )
+        }
+      return
+    }
+    val activeDialog = trackedDialogOf(target)
+    if (activeDialog != null) {
+      val path = structuralPath(activeDialog, target)
+      if (path != null && path.isNotEmpty()) {
+        passUiActions += RecordedAction.Click(0, 0, root = "dialog", path = path)
+        return
+      }
+      val local = activeDialog.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
+      passUiActions +=
+        RecordedAction.Click(
+          0,
+          0,
+          root = "dialog",
+          configLocal = true,
+          localX = local.x,
+          localY = local.y,
+        )
+      return
+    }
+    // A control of the Ponder dialog itself (timeline / previous / next / restart / info / exit),
+    // addressed by its name rather than a path.
+    val named = namedPonderUi(target)
+    if (named != null) {
+      passUiActions += RecordedAction.Click(0, 0, root = "ui", name = named)
+    }
+  }
+
+  /** The tracked modal dialog containing [target], or null when [target] is HUD/unrelated. */
+  private fun trackedDialogOf(target: arc.scene.Element): arc.scene.Element? {
+    var current: arc.scene.Element? = target
+    while (current != null) {
+      if (trackedDialogs.containsKey(current)) return current
+      current = current.parent
+    }
+    return null
+  }
+
+  /** Name of a Ponder dialog control, or null when [target] is not inside the Ponder dialog. */
+  private fun namedPonderUi(target: arc.scene.Element): String? {
+    for (name in ponderControlNames) {
+      val control = PonderCore.findUi(name) ?: continue
+      if (target === control || target.isDescendantOf(control)) return name
+    }
+    return null
+  }
+
+  private val ponderControlNames = setOf("timeline", "previous", "next", "restart", "info", "exit")
+
+  /**
+   * Walks the parent chain from [target] up to [root], encoding each step as `child N` (or
+   * `imageButton icon` / `textButton text` when the child class is identifiable).
+   */
+  private fun structuralPath(root: arc.scene.Element, target: arc.scene.Element): List<RecordedAction.ClickStep>? {
+    val steps = ArrayList<RecordedAction.ClickStep>()
+    var current: arc.scene.Element? = target
+    while (current != null && current !== root) {
+      val parent = current.parent as? arc.scene.Group ?: return null
+      val index = parent.children.indexOf(current, true)
+      if (index < 0) return null
+      val step =
+        when (val node = current) {
+          is arc.scene.ui.ImageButton -> {
+            var iconName: String? = null
+            val iterator = Icon.icons.iterator()
+            while (iterator.hasNext()) {
+              val entry = iterator.next()
+              if (node.matchesIconDrawable(entry.value)) {
+                iconName = entry.key
+                break
+              }
+            }
+            if (iconName != null) RecordedAction.ClickStep(kind = "imageButton", text = iconName)
+            else RecordedAction.ClickStep(kind = "child", index = index)
+          }
+          is arc.scene.ui.TextButton -> {
+            val text = node.getText()?.toString()?.trim()
+            if (!text.isNullOrEmpty()) RecordedAction.ClickStep(kind = "textButton", text = text)
+            else RecordedAction.ClickStep(kind = "child", index = index)
+          }
+          else -> RecordedAction.ClickStep(kind = "child", index = index)
+        }
+      steps += step
+      current = parent
+    }
+    return if (current === root) steps.asReversed() else null
+  }
+
+  private fun arc.scene.ui.ImageButton.matchesIconDrawable(icon: arc.scene.style.Drawable): Boolean {
+    val currentDrawable = getImage()?.getDrawable()
+    if (currentDrawable != null && sameDrawable(currentDrawable, icon)) return true
+    val style = getStyle() ?: return false
+    return listOf(
+      style.imageUp, style.imageDown, style.imageOver,
+      style.imageChecked, style.imageCheckedOver, style.imageDisabled,
+    ).any { it != null && sameDrawable(it, icon) }
+  }
+
+  private fun sameDrawable(a: arc.scene.style.Drawable, b: arc.scene.style.Drawable): Boolean {
+    if (a === b) return true
+    if (a !is arc.scene.style.TextureRegionDrawable || b !is arc.scene.style.TextureRegionDrawable) return false
+    val ra = a.region
+    val rb = b.region
+    if (ra === rb) return true
+    if (ra == null || rb == null) return false
+    return ra.texture === rb.texture && ra.u == rb.u && ra.v == rb.v && ra.u2 == rb.u2 && ra.v2 == rb.v2
+  }
+
+  /** Detects the config fragment opening/closing and tracks dialogs opened from it. */
+  private fun scanUi() {
+    val root = Core.scene?.root
+    if (root != null) {
+      val children = root.children
+      for (i in 0 until children.size) {
+        val child = children[i]
+        if (child !is arc.scene.ui.Dialog || !child.isModal || !child.visible) continue
+        if (uiConfigOpen || trackedDialogs.isNotEmpty()) {
+          if (!trackedDialogs.containsKey(child)) {
+            // A modal dialog appearing while the config table is open is a building dialog (logic
+            // editor, message editor, ...), which the recording follows.
+            if (uiConfigOpen) trackedDialogs[child] = true
+          }
+        }
+      }
+    }
+    val config = Vars.control.input.config
+    val shown = config.isShown()
+    if (shown && !uiConfigOpen) {
+      uiConfigOpen = true
+      val build = config.getSelected() ?: return
+      val tx = build.tileX()
+      val ty = build.tileY()
+      if (inArea(tx, ty)) {
+        passUiActions += RecordedAction.ShowConfig(tx - x1, ty - y1, build.block.name)
+      }
+    } else if (!shown && uiConfigOpen) {
+      uiConfigOpen = false
+      // Closing the config UI happens because the player clicked an item (which triggers
+      // `hideConfig()` in the game). Do not record an explicit hide here: the exported scene keeps
+      // the config panel visible so its click can be replayed on a live table.
+    }
   }
 
   private fun update() {
     if (!active || PonderCore.ponderEnv) return
     if (frozen) {
       scanPlans()
-    } else if (!Vars.state.isPaused()) {
-      time += Time.delta
+      scanPlanConfigs()
+      scanUi()
+    } else {
+      if (!Vars.state.isPaused()) time += Time.delta
+      scanResumedBuilds()
     }
+  }
+
+  /** Records plans from earlier passes once the builder unit has finished constructing them. */
+  private fun scanResumedBuilds() {
+    if (awaitingBuilds.isEmpty()) return
+    val tiles = Vars.world.tiles
+    val iterator = awaitingBuilds.entries.iterator()
+    while (iterator.hasNext()) {
+      val entry = iterator.next()
+      val pending = entry.value
+      val tile = tiles.get(pending.x, pending.y) ?: continue
+      val build = tile.build
+      if (build is ConstructBlock.ConstructBuild) continue
+      if (build != null && tile.block() !== Blocks.air) {
+        // Completed: the real game shows the block now; in Ponder this becomes a slow `build`.
+        if (!inArea(pending.x, pending.y)) {
+          iterator.remove()
+          continue
+        }
+        resumedActions +=
+          RecordedAction.Place(
+            pending.x - x1,
+            pending.y - y1,
+            tile.block().name,
+            build.rotation,
+            build.config(),
+          )
+        iterator.remove()
+      } else if (build == null && !planStillQueued(pending.x, pending.y)) {
+        // The plan was cancelled before being built; nothing to record.
+        iterator.remove()
+      }
+    }
+  }
+
+  private fun planStillQueued(x: Int, y: Int): Boolean {
+    var found = false
+    Vars.player?.unit()?.plans?.each { plan ->
+      if (plan != null && !plan.breaking && plan.x == x && plan.y == y) found = true
+    }
+    return found
   }
 
   /** 冻结期间把新建造计划记下来；内容在提交时读取，以便捕获之后修改的 config。 */
@@ -206,8 +508,36 @@ object PonderRecorder {
     plans.each { plan ->
       if (plan == null || plan in baselinePlans) return@each
       if (!inArea(plan.x, plan.y)) return@each
-      pendingPlans.add(plan)
+      if (pendingPlans.add(plan)) initialPlanConfigs[plan] = plan.config
     }
+  }
+
+  /**
+   * Tracks config edits on plans that existed before the freeze (pending plans are read at
+   * commit time). Plan configs live on the [BuildPlan] and do not fire [ConfigEvent], so they
+   * are diffed here against the previous frame.
+   */
+  private fun scanPlanConfigs() {
+    val plans = Vars.player?.unit()?.plans ?: return
+    val seen = LinkedHashSet<BuildPlan>()
+    plans.each { plan ->
+      if (plan == null) return@each
+      seen.add(plan)
+      val now = plan.config
+      if (!knownPlans.containsKey(plan)) {
+        knownPlans[plan] = now
+      } else if (knownPlans[plan] !== now) {
+        knownPlans[plan] = now
+        if (plan in baselinePlans) recordPlanConfigure(plan)
+      }
+    }
+    knownPlans.keys.removeAll { it !in seen }
+  }
+
+  private fun recordPlanConfigure(plan: BuildPlan) {
+    if (!inArea(plan.x, plan.y)) return
+    passUiActions +=
+      RecordedAction.PlanConfigure(plan.x - x1, plan.y - y1, plan.config)
   }
 
   private fun onConfig(event: ConfigEvent) {
@@ -233,14 +563,23 @@ object PonderRecorder {
     keyframes.clear()
     initial = null
     passActions.clear()
+    passUiActions.clear()
+    resumedActions.clear()
+    awaitingBuilds.clear()
+    trackedDialogs.clear()
     pendingPlans.clear()
     baselinePlans.clear()
+    baselineConfigs.clear()
+    initialPlanConfigs.clear()
+    knownPlans.clear()
+    uiConfigOpen = false
     time = 0f
     frozen = false
     x1 = 0
     y1 = 0
     x2 = -1
     y2 = -1
+    installObserver()
     registerRenderer()
     Core.app.post {
       if (!active) return@post
@@ -370,9 +709,18 @@ object PonderRecorder {
     frozen = true
     passTick = time
     passActions.clear()
+    passUiActions.clear()
     pendingPlans.clear()
     baselinePlans.clear()
-    Vars.player?.unit()?.plans?.each { baselinePlans.add(it) }
+    baselineConfigs.clear()
+    initialPlanConfigs.clear()
+    knownPlans.clear()
+    uiConfigOpen = Vars.control.input.config.isShown()
+    Vars.player?.unit()?.plans?.each {
+      baselinePlans.add(it)
+      baselineConfigs[it] = it.config
+      knownPlans[it] = it.config
+    }
     wasPaused = Vars.state.isPaused()
     if (!wasPaused) {
       if (Vars.net.active() || Vars.state.rules.pauseDisabled) {
@@ -400,6 +748,8 @@ object PonderRecorder {
     passActions.clear()
     pendingPlans.clear()
     baselinePlans.clear()
+    resumedActions.clear()
+    awaitingBuilds.clear()
   }
 
   /** 清空所有录制数据。 */
@@ -410,8 +760,16 @@ object PonderRecorder {
     keyframes.clear()
     initial = null
     passActions.clear()
+    passUiActions.clear()
+    resumedActions.clear()
+    awaitingBuilds.clear()
+    trackedDialogs.clear()
     pendingPlans.clear()
     baselinePlans.clear()
+    baselineConfigs.clear()
+    initialPlanConfigs.clear()
+    knownPlans.clear()
+    uiConfigOpen = false
     time = 0f
     x1 = 0
     y1 = 0
@@ -421,7 +779,9 @@ object PonderRecorder {
 
   private fun commitPass() {
     val actions = mutableListOf<RecordedAction>()
+    actions += resumedActions
     actions += passActions
+    actions += passUiActions
     // 提交时读取计划当前状态，这样冻结期间补上的 config 也能被记录。
     pendingPlans.forEach { plan ->
       val lx = plan.x - x1
@@ -430,7 +790,15 @@ object PonderRecorder {
         actions += RecordedAction.Remove(lx, ly)
       } else {
         plan.block?.let {
-          actions += RecordedAction.Place(lx, ly, it.name, plan.rotation, plan.config)
+          val first = initialPlanConfigs[plan]
+          actions += RecordedAction.PlanAdd(lx, ly, it.name, plan.rotation, first)
+          if (plan.config != first) {
+            actions += RecordedAction.PlanConfigure(lx, ly, plan.config)
+          }
+          // Keep the plan queued so, once time resumes, the builder unit constructs it slowly;
+          // the completion pass records a `Place` that becomes an animated `build` in Ponder.
+          awaitingBuilds[planKey(plan.x, plan.y)] =
+            PendingPlanBuild(plan.x, plan.y, it.name, plan.rotation, plan.config)
         }
       }
     }
@@ -440,29 +808,36 @@ object PonderRecorder {
       keyframes += PonderKeyframe(passTick.coerceAtLeast(last + 1f), actions)
     }
     passActions.clear()
-    applyPlans()
+    passUiActions.clear()
+    resumedActions.clear()
+    applyBreakPlans()
     pendingPlans.clear()
     baselinePlans.clear()
+    baselineConfigs.clear()
+    initialPlanConfigs.clear()
+    knownPlans.clear()
   }
 
-  /** 把暂停期间规划的建筑直接写进地图，避免恢复时间后被建造器重复执行。 */
-  private fun applyPlans() {
-    if (pendingPlans.isEmpty()) return
+  private fun planKey(x: Int, y: Int): Long = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
+
+  /**
+   * Completes deconstruction plans directly.
+   *
+   * Placement plans are intentionally left in the builder's queue: when time resumes the unit
+   * constructs them over time, and the recorder turns that completion into an animated `build`
+   * keyframe instead of popping the block in instantly.
+   */
+  private fun applyBreakPlans() {
+    val breaking = pendingPlans.filter { it.breaking }
+    if (breaking.isEmpty()) return
     val unit = Vars.player?.unit()
-    val team = Vars.player?.team() ?: Team.derelict
     val tiles = Vars.world.tiles
     applying = true
     try {
-      pendingPlans.forEach { plan ->
-        if (unit != null) unit.plans.remove(plan)
-        val tile = tiles.get(plan.x, plan.y) ?: return@forEach
-        if (plan.breaking) {
-          tile.setBlock(Blocks.air)
-        } else {
-          val block = plan.block ?: return@forEach
-          tile.setBlock(block, team, plan.rotation)
-          plan.config?.let { tile.build?.configureAny(it) }
-        }
+      breaking.forEach { plan ->
+        if (unit != null) unit.plans.remove(plan, true)
+        tiles.get(plan.x, plan.y)?.setBlock(Blocks.air)
+        awaitingBuilds.remove(planKey(plan.x, plan.y))
       }
     } finally {
       applying = false
@@ -564,12 +939,72 @@ object PonderRecorder {
   private fun WorldPonderActionScope.emit(action: RecordedAction) {
     when (action) {
       is RecordedAction.Place -> {
-        at(action.x, action.y).setBlock(Vars.content.block(action.block), action.rotation)
-        action.config?.let { at(action.x, action.y).configure(it) }
+        at(action.x, action.y).build(
+          Vars.content.block(action.block),
+          action.rotation,
+          30f,
+          null,
+          action.config,
+        )
       }
       is RecordedAction.Remove -> at(action.x, action.y).setBlock(Blocks.air)
       is RecordedAction.Configure -> at(action.x, action.y).configure(action.value)
+      is RecordedAction.PlanAdd -> {
+        at(action.x, action.y).plan(Vars.content.block(action.block), action.rotation, action.config)
+      }
+      is RecordedAction.PlanConfigure -> {
+        at(action.x, action.y).configurePlan(action.value)
+      }
+      is RecordedAction.ShowConfig -> at(action.x, action.y).showConfig()
+      RecordedAction.HideConfig -> hideConfig()
+      is RecordedAction.Click -> {
+        if (action.root != null && action.path.isNotEmpty()) {
+          val element = clickTarget(action.root, action.path)
+          if (element != null) {
+            (Core.scene as? POCScene)?.highlight(element)
+            ElementInteraction.click(element)
+          }
+        } else if (action.root != null && action.configLocal) {
+          val root =
+            when (action.root) {
+              "config" -> PonderCore.input.configElement()
+              "dialog" -> PonderCore.activeDialog()
+              else -> null
+            } ?: return
+          (Core.scene as? POCScene)?.highlight(root)
+          ElementInteraction.clickAt(root, action.localX, action.localY)
+        } else if (action.name != null) {
+          if (action.root == "ui") PonderCore.findUi(action.name)?.let {
+            (Core.scene as? POCScene)?.highlight(it)
+            ElementInteraction.click(it)
+          } else {
+            clickUi(action.name)
+          }
+        } else {
+          clickScreen(action.stageX, action.stageY)
+        }
+      }
     }
+  }
+
+  /** Resolves a structured click path (`config`/`dialog` + child steps) against the live UI. */
+  private fun clickTarget(rootName: String, path: List<RecordedAction.ClickStep>): arc.scene.Element? {
+    var current: arc.scene.Element =
+      when (rootName) {
+        "config" -> PonderCore.input.configElement()
+        "dialog" -> PonderCore.activeDialog()
+        else -> null
+      } ?: return null
+    for (step in path) {
+      val group = current as? arc.scene.Group ?: return null
+      current =
+        when (step.kind) {
+          "imageButton" -> ElementQuery.imageButtonOrNull(group, step.text ?: "") ?: return null
+          "textButton" -> ElementQuery.textButtonOrNull(group, step.text ?: "") ?: return null
+          else -> ElementQuery.childOrNull(group, step.index) ?: return null
+        }
+    }
+    return current
   }
 
   /** 生成可直接粘贴的 Kotlin DSL 场景代码。 */
@@ -581,6 +1016,7 @@ object PonderRecorder {
       out.append("// 原场景内容不是方块: ${sceneContent?.name ?: "unknown"}，请自行替换 header\n")
     }
     out.append("import arc.math.geom.*\n")
+    out.append("import arc.scene.*\n")
     out.append("import mindustry.content.*\n")
     out.append("import mindustry.type.*\n")
     out.append("import peroxicore.ponder.api.dsl.*\n")
@@ -679,13 +1115,8 @@ object PonderRecorder {
         out
           .append(indent)
           .append(
-            "at(${action.x}, ${action.y}).setBlock(${blockRef(action.block)}, ${action.rotation})\n"
+            "at(${action.x}, ${action.y}).build(${blockRef(action.block)}, ${action.rotation}, 30f, null, ${configExpression(action.config)})\n"
           )
-        action.config?.let {
-          out
-            .append(indent)
-            .append("at(${action.x}, ${action.y}).configure(${configExpression(it)})\n")
-        }
       }
       is RecordedAction.Remove ->
         out.append(indent).append("at(${action.x}, ${action.y}).setBlock(Blocks.air)\n")
@@ -693,6 +1124,48 @@ object PonderRecorder {
         out
           .append(indent)
           .append("at(${action.x}, ${action.y}).configure(${configExpression(action.value)})\n")
+      is RecordedAction.PlanAdd -> {
+        out
+          .append(indent)
+          .append("at(${action.x}, ${action.y}).plan(${blockRef(action.block)}, ${action.rotation}")
+        action.config?.let { out.append(", ${configExpression(it)}") }
+        out.append(")\n")
+      }
+      is RecordedAction.PlanConfigure ->
+        out
+          .append(indent)
+          .append("at(${action.x}, ${action.y}).configurePlan(${configExpression(action.value)})\n")
+      is RecordedAction.ShowConfig ->
+        out.append(indent).append("at(${action.x}, ${action.y}).showConfig()\n")
+      RecordedAction.HideConfig -> out.append(indent).append("hideConfig()\n")
+      is RecordedAction.Click -> {
+        val name = action.name
+        if (action.root != null && action.path.isNotEmpty()) {
+          out.append(indent).append(action.root)
+          action.path.forEach { step ->
+            when (step.kind) {
+              "imageButton" ->
+                out.append(".imageButton(${quote(step.text ?: "")})")
+              "textButton" ->
+                out.append(".textButton(${quote(step.text ?: "")})")
+              else -> out.append(".child(${step.index})")
+            }
+          }
+          out.append(".click()\n")
+        } else if (action.root != null && action.configLocal) {
+          out
+            .append(indent)
+            .append(action.root)
+            .append(".element().clickAt(${formatFloat(action.localX)}, ${formatFloat(action.localY)})\n")
+        } else if (name != null) {
+          if (action.root == "ui") out.append(indent).append("ui(${quote(name)}).click()\n")
+          else out.append(indent).append("clickUi(${quote(name)})\n")
+        } else {
+          out
+            .append(indent)
+            .append("clickScreen(${formatFloat(action.stageX)}, ${formatFloat(action.stageY)})\n")
+        }
+      }
     }
   }
 

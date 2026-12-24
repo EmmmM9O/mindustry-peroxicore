@@ -198,6 +198,8 @@ class CialloCandidates(
         "set",
         "join",
         "apply",
+        "also",
+        "let",
         "run",
         "then",
         "map",

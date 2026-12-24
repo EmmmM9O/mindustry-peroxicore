@@ -188,3 +188,14 @@ class CialloJavaValue(val value: Any) : CialloValue {
 }
 
 val CialloKind.isNumber: Boolean get() = this == CialloKind.Int || this == CialloKind.Float
+
+
+/**
+ * A value that can be invoked like a function (`name(args)`).
+ *
+ * Hosts register callable values (e.g. the Ponder `config`/`dialog` query) as scope variables, so
+ * both `config()` and `config child 5 child 5 click()` work.
+ */
+interface CialloCallableValue : CialloValue {
+  fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue
+}

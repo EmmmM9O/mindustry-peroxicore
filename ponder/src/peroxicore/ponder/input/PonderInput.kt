@@ -52,4 +52,10 @@ interface PonderInput {
   fun showConfig(tile: Building): Table
 
   fun hideConfig()
+
+  /** Clicks at ([x], [y]) inside the currently shown building config table (local coords). */
+  fun clickConfig(x: Float, y: Float): Boolean = false
+
+  /** The currently shown building config table, or null when no config UI is open. */
+  fun configElement(): arc.scene.Element? = null
 }

@@ -133,11 +133,30 @@ class ElementHighlight(
 ){
   var elapsed = 0f
 
+  /** Callbacks run once when the highlight finishes (or is cleared early). */
+  private val finishCallbacks = mutableListOf<() -> Unit>()
+  private var finishNotified = false
+
   val duration: Float
     get() = hold + fade
 
   val finished: Boolean
     get() = elapsed >= duration
+
+  /** Registers [callback] to run when this highlight finishes. If already done, runs immediately. */
+  fun onFinish(callback: () -> Unit) {
+    if (finishNotified) callback() else finishCallbacks += callback
+  }
+
+  /** Invokes every registered finish callback once. */
+  fun notifyFinished() {
+    if (finishNotified) return
+    finishNotified = true
+    if (finishCallbacks.isEmpty()) return
+    val callbacks = finishCallbacks.toList()
+    finishCallbacks.clear()
+    for (callback in callbacks) callback()
+  }
 
   /** 当前不透明度：保持段为 1，淡出段按 [interp] 降到 0；[fade] 为 0 时保持段结束即消失。 */
   val alpha: Float

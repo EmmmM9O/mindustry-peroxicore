@@ -15,6 +15,7 @@ import arc.scene.ui.*
 import arc.scene.utils.*
 import arc.scene.ui.ImageButton.*
 import arc.scene.ui.layout.*
+import arc.struct.*
 import arc.util.pooling.*
 import kotlin.math.*
 import mindustry.*
@@ -331,6 +332,102 @@ open class PonderDialog :
   }
   var display = false
 
+  /** Dialogs that were opened while this Ponder window is showing and are embedded in [world]. */
+  private val embedded = Seq<Dialog>()
+  private val dialogStates = java.util.IdentityHashMap<Dialog, EmbeddedState>()
+
+  private data class EmbeddedState(
+    val style: DialogStyle,
+    val centered: Boolean,
+    val keepWithinStage: Boolean,
+    val fillParent: Boolean,
+  )
+
+  /**
+   * Hosts [dialog] inside [world] instead of the scene root.
+   *
+   * Full-screen dialogs opened by buildings (logic editor, message editor, canvas editor, color
+   * picker, ...) are clamped to the Ponder world and do not dim or cover the rest of the Ponder
+   * dialog. Returns false when the dialog cannot be embedded.
+   */
+  fun embedDialog(dialog: Dialog): Boolean {
+    if (dialog === this || dialogStates.containsKey(dialog)) return false
+    if (dialog.parent === world) return true
+    val state =
+      EmbeddedState(
+        dialog.style,
+        dialog.isCentered,
+        true,
+        dialog.fillParent,
+      )
+    dialogStates[dialog] = state
+
+    // Do not paint the full-stage dimming backdrop over the Ponder UI; the world bounds are the
+    // whole dialog now.
+    val original = dialog.style
+    val style =
+      DialogStyle().apply {
+        background = original.background
+        titleFont = original.titleFont
+        titleFontColor = original.titleFontColor
+        stageBackground = null
+      }
+    dialog.setStyle(style)
+    dialog.setCentered(false)
+    dialog.setKeepWithinStage(false)
+    dialog.setFillParent(false)
+    dialog.setBounds(0f, 0f, max(world.width, 1f), max(world.height, 1f))
+    world.addChild(dialog)
+    embedded.add(dialog)
+    dialog.toFront()
+    return true
+  }
+
+  private fun pinEmbedded() {
+    if (embedded.size == 0) return
+    val width = max(world.getWidth(), 1f)
+    val height = max(world.getHeight(), 1f)
+    for (i in embedded.size - 1 downTo 0) {
+      val dialog = embedded[i]
+      if (dialog.parent !== world) {
+        unembed(dialog)
+        embedded.remove(dialog, true)
+        continue
+      }
+      if (dialog.width != width || dialog.height != height || dialog.x != 0f || dialog.y != 0f) {
+        dialog.setBounds(0f, 0f, width, height)
+      }
+      dialog.toFront()
+    }
+  }
+
+  private fun unembed(dialog: Dialog) {
+    val state = dialogStates.remove(dialog) ?: return
+    dialog.setStyle(state.style)
+    dialog.setCentered(state.centered)
+    dialog.setFillParent(state.fillParent)
+    dialog.setKeepWithinStage(state.keepWithinStage)
+  }
+
+  /** Restores every embedded dialog and forgets them; called when this window closes. */
+  private fun unembedAll() {
+    for (dialog in embedded) {
+      // `hide()` fires the hidden listeners (e.g. LogicDialog applies its edited code) and then
+      // removes the dialog; restore the original style first so a later show behaves normally.
+      unembed(dialog)
+      dialog.hide()
+      dialog.clearActions()
+      if (dialog.parent === world) world.removeChild(dialog)
+    }
+    embedded.clear()
+    dialogStates.clear()
+  }
+
+  override fun act(delta: Float) {
+    super.act(delta)
+    pinEmbedded()
+  }
+
   fun load() {
     rebuildBar()
     rebuildImage()
@@ -347,6 +444,7 @@ open class PonderDialog :
   }
 
   fun onHidden() {
+    unembedAll()
     PonderCore.endDialog()
     display = false
   }
@@ -429,11 +527,16 @@ open class PonderDialog :
         size,
       )
     val scl = Scl.scl()
+    val keepDialogs = embedded.toList()
     world.clearChildren()
     world.addChild(image)
     world.touchable = Touchable.disabled
     image.setSize(w, h)
     world.setSize(w, h)
+    keepDialogs.forEach { dialog ->
+      if (dialog.parent !== world && dialogStates.containsKey(dialog)) world.addChild(dialog)
+    }
+    pinEmbedded()
     /*
     val tb = Elem.newButton("test") {
       Log.info("Current World ${PonderCore.ponderEnv} ${Vars.indexer}")

@@ -12,6 +12,7 @@ import mindustry.*
 import mindustry.gen.*
 import mindustry.ui.*
 import peroxicore.ciallo.*
+import peroxicore.ponder.PonderCore
 import peroxicore.ponder.api.*
 import peroxicore.ponder.api.ciallo.*
 import peroxicore.ui.*
@@ -52,6 +53,9 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
   /** 最近一次运行成功生成的场景；`null` 表示还没运行成功过。 */
   var lastScene: peroxicore.ponder.scene.UnlockableContentPonder? = null
     private set
+
+  /** Source text of the last successful run, so execution lines are only shown for it. */
+  private var lastRunSource: String? = null
 
   init {
     setSize(Scl.scl(760f), Scl.scl(560f))
@@ -116,10 +120,47 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
     )
 
     closeOnBackKey = true
+
+    // Live execution position: PonderCore reports the 0-based source line the scene is
+    // replaying; the editor stays visible and highlights that line. The callback is a dispatcher
+    // into a registry so several editors/instances never overwrite each other's listener.
+    PonderCore.addExecutionLineListener { line ->
+      if (!isShown || lastScene == null || codeArea.text != lastRunSource) {
+        codeArea.executionLine = null
+      } else {
+        codeArea.executionLine = line
+      }
+    }
+    hidden {
+      if (codeArea.executionLine != null) codeArea.executionLine = null
+    }
   }
 
   /** Set when Ctrl+Enter ran the scene, so the matching `keyTyped('\n')` is dropped. */
   private var suppressNewline = false
+
+  /**
+   * The Ponder dialog is modal and calls `toFront()` whenever it is clicked; a non-modal editor
+   * parked beside it would be pushed behind its dimming backdrop. Re-front every frame while both
+   * are shown so the code stays visible and clickable.
+   */
+  override fun act(delta: Float) {
+    super.act(delta)
+    if (isShown && visible) {
+      val parent = parent ?: return
+      if (getZIndex() != parent.children.size - 1) toFront()
+    }
+  }
+
+  /** Loads [source] into the editor buffer and shows the window (used by recorder exports). */
+  fun openScript(source: String) {
+    codeArea.replaceText(source)
+    lastScene = null
+    lastRunSource = null
+    codeArea.executionLine = null
+    show()
+    toFront()
+  }
 
   /** Parses the buffer, records the scene, then shows it. Failures are logged, never thrown. */
   fun runScript() {
@@ -131,11 +172,21 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
     try {
       val scene = CialloPonder.define(source, "<editor>")
       lastScene = scene
+      lastRunSource = source
+      codeArea.executionLine = null
       Vars.ui.showInfoFade("已生成思索场景：${scene.name}")
       Core.app.post {
-        // Close the editor first so the Ponder dialog is not stacked under it.
-        hide()
         PonderRegistry.show(scene.content)
+        // Keep the editor visible next to the Ponder dialog and above it. Its size is left alone
+        // so running a scene never shrinks the window; clampToParent only keeps it on screen.
+        Core.app.post {
+          visible = true
+          toFront()
+          val parentWidth = parent?.width ?: Core.graphics.width.toFloat()
+          val parentHeight = parent?.height ?: Core.graphics.height.toFloat()
+          x = x.coerceIn(0f, (parentWidth - width).coerceAtLeast(0f))
+          y = y.coerceIn(0f, (parentHeight - height).coerceAtLeast(0f))
+        }
       }
     } catch (e: Throwable) {
       reportFailure(e)

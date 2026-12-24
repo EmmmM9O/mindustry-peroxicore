@@ -149,20 +149,27 @@ class CialloScope private constructor(
   }
 
   fun assign(name: String, value: CialloValue) {
+    if (!assignExisting(name, value)) {
+      throw CialloRuntimeException("cannot set undefined variable '$name'")
+    }
+  }
+
+  /** Like [assign] but returns `false` instead of throwing when the name is undefined. */
+  fun assignExisting(name: String, value: CialloValue): Boolean {
     checkName(name)
     var scope: CialloScope? = this
     while (scope != null) {
       if (scope.values.containsKey(name)) {
         scope.values[name] = value
-        return
+        return true
       }
       val backing = scope.backing
       if (backing != null && backing.set(name, value)) {
-        return
+        return true
       }
       scope = scope.parent
     }
-    throw CialloRuntimeException("cannot set undefined variable '$name'")
+    return false
   }
 
   fun validateAll(values: Map<String, CialloValue>) {

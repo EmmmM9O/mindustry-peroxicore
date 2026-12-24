@@ -7,9 +7,11 @@ import mindustry.world.*
 import peroxicore.ciallo.*
 import peroxicore.ciallo.host.*
 import peroxicore.ciallo.value.*
+import peroxicore.ponder.PonderCore
 import peroxicore.ponder.api.dsl.*
 import peroxicore.ponder.scene.*
 import peroxicore.ponder.world.*
+import peroxicore.scene.*
 
 /**
  * A Ponder scene written in Ciallo.
@@ -68,6 +70,27 @@ class CialloSceneScope(
   /** World actions captured while the body ran, in source order. */
   val steps = mutableListOf<CialloRecordedStep>()
 
+  /** Source line of the statement currently replaying, 0-based, or `null` while idle. */
+  var currentLine: Int? = null
+    private set
+
+  /** The line listener installed for this scene; [environment] may be shared between scenes. */
+  private val lineListener: (Int) -> Unit = { line ->
+    currentLine = line
+    PonderCore.notifyExecutionLine(line)
+  }
+
+  internal fun clearCurrentLine() {
+    currentLine = null
+    PonderCore.notifyExecutionLine(null)
+  }
+
+  /** Reports [line] as the executing source line, notifying [PonderCore.onExecutionLine]. */
+  internal fun reportLine(line: Int) {
+    currentLine = line
+    PonderCore.notifyExecutionLine(line)
+  }
+
   /**
    * The scope a replay round runs in: a fresh child of the environment's globals, so `mount`s made
    * by one round never leak into the next (and never into other scenes sharing the environment).
@@ -78,6 +101,18 @@ class CialloSceneScope(
   private var roundScope: CialloScope? = null
 
   /**
+   * Scene-wide global scope for this script: `mount` writes here during the recording pass and
+   * replay rounds derive their per-round scope from it, so scene-level mounts stay visible across
+   * frames while a new [define] run starts with a clean slate.
+   */
+  private var sceneGlobal: CialloScope = environment.globalScope.isolated()
+
+  private fun resetSceneGlobal() {
+    sceneGlobal = environment.globalScope.isolated()
+    roundScope = null
+  }
+
+  /**
    * Starts a new replay round: drops the mounts of the previous one.
    *
    * A scene loop replays `world` + every recorded step again; anything the script `mount`ed while
@@ -85,15 +120,16 @@ class CialloSceneScope(
    * "already defined" on the second pass.
    */
   fun beginRound() {
-    // `isolated()` is a nested *global* scope: `mount` writes here instead of the environment's
-    // root, so replacing it drops every variable the previous round mounted.
-    roundScope = environment.globalScope.isolated()
+    // `isolated()` is a nested *global* scope: `mount` writes here instead of the parent, so
+    // replacing it drops every variable the previous round mounted while still seeing scene-level
+    // mounts (`@x mount null` at top level) through the parent chain.
+    roundScope = sceneGlobal.isolated()
     // A new round may fail on a different line of the same statement, so start reporting again.
     reportedFailures.clear()
   }
 
   private fun currentRoundScope(): CialloScope =
-    roundScope ?: environment.globalScope.isolated().also { roundScope = it }
+    roundScope ?: sceneGlobal.isolated().also { roundScope = it }
 
   /** Error keys already reported, so a looping scene logs each distinct failure once. */
   private val reportedFailures = linkedSetOf<String>()
@@ -106,8 +142,14 @@ class CialloSceneScope(
    * the timeline settings, not the template's live playback multiplier.
    */
   fun prepare() {
+    environment.lineListener = lineListener
+    binder.includeMembers(arc.scene.Element::class.java, CialloElementQueries.members)
     WorldPonderActionScopeCiallo.bind(api, binder)
     registerTimelineFunctions()
+    // Structural UI queries: `config child 5 child 5 click()` and `dialog child 2 click()` walk
+    // the live UI at replay time instead of capturing a concrete element.
+    natives.value("config", elementQuery({ peroxicore.ponder.PonderCore.input.configElement() }, binder))
+    natives.value("dialog", elementQuery({ peroxicore.ponder.PonderCore.activeDialog() }, binder))
     // Publish the scene's surface so an editor completing against this environment offers
     // `build`/`at`/`frame`/`world` with signatures, even though the binder wrote into a block
     // scope that the environment's global scope cannot enumerate. Several scenes share one
@@ -131,10 +173,22 @@ class CialloSceneScope(
   fun define(source: String, sourceName: String = "<ciallo>") {
     val engine = CialloEngine(environment)
     val program = engine.parse(source, sourceName)
+    resetSceneGlobal()
     prepare()
-    // The scene surface shadows the environment's globals but keeps them reachable through the
-    // parent, so `mount` still lands in the environment's global scope.
-    engine.executeInScope(program, environment.globalScope.child(CialloNativesBacking(natives)))
+    // Defining a scene records its actions; execute it without reporting source lines so an
+    // editor showing a previous run does not jump while this script is merely being captured.
+    val previousLineListener = environment.lineListener
+    environment.lineListener = null
+    try {
+      // Top-level `mount`s belong to this scene only; a fresh scene global per define drops the
+      // mounts of the previous run so re-running the script never reports "already defined".
+      engine.executeInScope(program, sceneGlobal.child(CialloNativesBacking(natives)), sceneGlobal)
+    } finally {
+      environment.lineListener = previousLineListener
+      clearCurrentLine()
+      // Recording is over: later replays run the captured steps live.
+      binder.recorder = null
+    }
     if (content == null) {
       throw CialloRuntimeException("scene script needs 'target @Blocks.x' before any other statement")
     }
@@ -142,8 +196,17 @@ class CialloSceneScope(
 
   /** Runs an inline scene body (the `@Blocks.x scene { ... }` form) in recording mode. */
   fun define(body: CialloBlockValue) {
+    resetSceneGlobal()
     prepare()
-    environment.runInScope(body, natives)
+    val previousLineListener = environment.lineListener
+    environment.lineListener = null
+    try {
+      environment.runInScope(body, natives, globalScope = sceneGlobal)
+    } finally {
+      environment.lineListener = previousLineListener
+      clearCurrentLine()
+      binder.recorder = null
+    }
   }
 
   /**
@@ -155,24 +218,32 @@ class CialloSceneScope(
    * [peroxicore.ponder.PonderCore.update], every frame).
    */
   internal fun replay(action: CialloBlockValue) {
+    val previousRecorder = binder.recorder
     binder.recorder = null
+    environment.lineListener = lineListener
     try {
       environment.runInScope(action, natives, globalScope = currentRoundScope())
     } catch (error: Throwable) {
       report(error)
     } finally {
-      binder.recorder = CialloActionRecorder { step -> steps += step }
+      binder.recorder = previousRecorder
     }
   }
 
   /** Replays one recorded step against the live action surface. A failure is logged and skipped. */
   internal fun replay(step: CialloRecordedStep) {
     val scope = currentRoundScope()
+    val previousRecorder = binder.recorder
+    binder.recorder = null
+    environment.lineListener = lineListener
+    step.line?.let(::reportLine)
     try {
       val interpreter = CialloInterpreter(environment, scope)
       step.replay(CialloCallContext(interpreter, environment, scope))
     } catch (error: Throwable) {
       report(error)
+    } finally {
+      binder.recorder = previousRecorder
     }
   }
 
@@ -239,7 +310,7 @@ class CialloSceneScope(
         args.lastOrNull() as? CialloBlockValue
           ?: throw CialloRuntimeException("frame expects a block")
       val tick = context.floatOrTime(args.first(), "frame")
-      frames += CialloFrame(tick, block)
+      frames += CialloFrame(tick, block, context.interpreter.currentLine.takeIf { it >= 0 })
       CialloNil.INSTANCE
     }
   }
@@ -259,6 +330,8 @@ class CialloSceneScope(
         "duration" to "duration(length: Float|Time)",
         "world" to "world(width: Int, height: Int) { ... }",
         "frame" to "frame(time: Float|Time) { ... }",
+        "config" to "config child 5 child 5 click()",
+        "dialog" to "dialog child 5 click()",
       )
 
   /** Builds the Ponder scene; requires `target` to have run. */
@@ -286,6 +359,8 @@ internal fun CialloCallContext.floatOrTime(
 class CialloFrame(
   val tick: Float,
   val action: CialloBlockValue,
+  /** 0-based source line of the `frame(...)` statement, for editor execution tracking. */
+  val line: Int? = null,
 )
 
 /**
@@ -296,7 +371,7 @@ class CialloFrame(
  * the scope, so the script's settings drive the real timeline.
  */
 class CialloTimeline(
-  private val scope: CialloSceneScope,
+  val scope: CialloSceneScope,
 ) : Timeline,
   InitializerComp {
   override val initializer: TimelineInitializer =
@@ -342,6 +417,7 @@ class CialloTimeline(
     if (index >= marks.size) return
     val mark = marks[index]
     if (currentTick >= mark.tick) {
+      (mark as? CialloTimeMark)?.frame?.line?.let { scope.reportLine(it) }
       mark.pass()
       index++
     }
@@ -352,7 +428,7 @@ class CialloTimeline(
 
 /** A keyframe that replays its script block against the live scene. */
 class CialloTimeMark(
-  private val frame: CialloFrame,
+  val frame: CialloFrame,
   private val scope: CialloSceneScope,
 ) : TimeMark {
   override val tick: Float get() = frame.tick

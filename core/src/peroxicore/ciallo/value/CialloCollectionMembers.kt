@@ -13,13 +13,17 @@ private val arrTable: CialloMemberTable = memberTable {
 
   property("empty") { _, value -> CialloBool((value as CialloArr).items.isEmpty()) }
 
-  /** Enters the array as `: [...this]{ @it ... }` with `it`, `index` and `acc` in scope. */
+  /**
+   * Kotlin-style `apply`: the array's members (including `add`) are callable unqualified inside
+   * the block, `it`/`index`/`acc` stay bound, and the array itself is returned.
+   */
   method("apply") { context, value, args ->
     requireArgs("apply", args, 1)
     val block = context.block(args[0], "apply")
     context.scopeWith(
       block,
       mapOf("it" to value, "index" to CialloInt(-1), "acc" to value),
+      peroxicore.ciallo.ops.CialloValueScopeBacking(value),
       body = {
         context.interpreter.executeBlockInScope(block.block, context.interpreter.currentScope)
         value

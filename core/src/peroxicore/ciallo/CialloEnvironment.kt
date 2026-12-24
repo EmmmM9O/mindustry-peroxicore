@@ -94,6 +94,14 @@ class CialloEnvironment(
   val completionWords: MutableSet<String> = linkedSetOf()
 
   /**
+   * Called with the 0-based source line of every statement the interpreter executes.
+   *
+   * Hosts use it to show which part of a script is currently running (for example a Ponder scene
+   * editor highlighting the active keyframe). `null` disables the notification.
+   */
+  var lineListener: ((Int) -> Unit)? = null
+
+  /**
    * Extra names with a description, offered as functions.
    *
    * Useful for host functions that live in a block scope (`frame`, `world`, ...): the editor can

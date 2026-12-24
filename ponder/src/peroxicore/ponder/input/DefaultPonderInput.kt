@@ -2,6 +2,9 @@ package peroxicore.ponder.input
 
 import arc.*
 import arc.func.*
+import arc.graphics.*
+import arc.graphics.g2d.*
+import arc.math.*
 import arc.input.*
 import arc.input.GestureDetector.*
 import arc.math.geom.*
@@ -19,12 +22,14 @@ import mindustry.Vars.*
 import mindustry.content.*
 import mindustry.core.*
 import mindustry.entities.units.*
+import mindustry.graphics.*
 import mindustry.input.*
 import mindustry.input.InputHandler.*
 import mindustry.ui.*
 import mindustry.ui.fragments.*
 import mindustry.world.*
 import peroxicore.ponder.*
+import peroxicore.scene.*
 import universe.util.reflect.*
 
 var InputHandler.playerPlanTree: QuadTree<BuildPlan> by accessField("playerPlanTree")
@@ -35,13 +40,21 @@ var InputHandler.allRenderPlansConfig: Eachable<BuildPlan> by accessField("allRe
 
 var BlockConfigFragment.table_: Table by accessField("table")
 
+/** The config table of [fragment], or null when the fragment isn't usable yet. */
+fun configTableOf(fragment: BlockConfigFragment?): Table? =
+  try {
+    fragment?.table_
+  } catch (_: Throwable) {
+    null
+  }
+
 class DefaultPonderInput : PonderInput {
   val tmpVec = Vec2()
   override val camRect = Rect()
   override var camSpeed = 0.1f
   override var camControl = false
   override var active = false
-  override var isBuilding = false
+  override var isBuilding = true
   lateinit var input: InputHandler
   lateinit var inputHandler: DefaultPonderInputHandler
   lateinit var arcInput: DefaultPonderArcInput
@@ -110,12 +123,39 @@ class DefaultPonderInput : PonderInput {
 
   override fun showConfig(tile: Building) : Table{
     config.showConfig(tile)
+    // BlockConfigFragment starts with scaleTo(0f, 1f) -> scaleTo(1f, 1f); during replay the action
+    // can stall at scale 0, leaving an invisible table. Pin it and drop the auto-hide hook while
+    // Ponder drives the config UI (the recorded script decides when to hide it).
+    if (configTable.visible) {
+      configTable.setScale(1f, 1f)
+      configTable.clearActions()
+      keepConfigVisible()
+    }
     return configTable
+  }
+
+  /** Keeps the shown config table alive instead of letting BlockConfigFragment auto-hide it. */
+  private fun keepConfigVisible() {
+    configTable.update {
+      val selected = config.getSelected() ?: return@update
+      val build = selected.tile?.build
+      if (build != null && build.isValid()) {
+        selected.updateTableAlign(configTable)
+      }
+    }
   }
 
   override fun hideConfig() {
     config.hideConfig()
   }
+
+  override fun clickConfig(x: Float, y: Float): Boolean {
+    if (!config.isShown()) return false
+    return ElementInteraction.clickAt(configTable, x, y)
+  }
+
+  override fun configElement(): arc.scene.Element? =
+    if (config.isShown()) configTable else null
 
   override fun render() {}
 
@@ -162,7 +202,38 @@ class DefaultPonderInput : PonderInput {
   }
 
   override fun drawBottom() {
-    input.drawBuildPlans()
+    // Render Ponder's own build plans the same way the game shows placement plans.  We cannot
+    // use `input.drawBuildPlans()`: it reads the global InputHandler's private plan tree which is
+    // not updated while the Ponder world is running.
+    val unit = PonderCore.ponderer ?: return
+    val plans = unit.plans
+    if (plans.size == 0) return
+    val list = Seq<BuildPlan>()
+    plans.each { plan -> if (plan != null) list.add(plan) }
+    if (list.size == 0) return
+    val eachable = InputHandler.QueryEachable(null, list)
+
+    Draw.reset()
+    for (plan in list) {
+      if (plan.progress > 0.01f) continue
+      plan.animScale = 1f
+      if (plan.breaking) {
+        Drawf.selected(plan.x, plan.y, plan.block, Pal.remove)
+      } else {
+        val block = plan.block ?: continue
+        val valid =
+          input.validPlace(plan.x, plan.y, block, plan.rotation, plan) || input.planMatches(plan)
+        block.drawPlan(plan, eachable, valid, 1f)
+      }
+    }
+    for (plan in list) {
+      if (plan.progress > 0.01f || plan.breaking) continue
+      val block = plan.block ?: continue
+      Draw.mixcol(Color.white, 0.24f + Mathf.absin(Time.globalTime, 6f, 0.28f))
+      block.drawPlanConfigTop(plan, eachable)
+      Draw.reset()
+    }
+    Draw.reset()
   }
 
   override fun drawTop() {}
@@ -431,7 +502,9 @@ class DefaultPonderInputHandler(val input: DefaultPonderInput) : InputProcessor,
       unit.plans.each(playerPlanTree::insert)
     }
     if (unit.canBuild()) {
-      unit.updateBuilding(input.isBuilding)
+      // While a recorded Ponder plan is waiting to be built by an animated `build` step, the
+      // builder must not run its own logic: infinite resources would finish the plan in one tick.
+      unit.updateBuilding(input.isBuilding && PonderCore.animatedPlanCount <= 0)
     }
   }
 

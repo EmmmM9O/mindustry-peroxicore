@@ -35,6 +35,10 @@ class CialloInterpreter(
   var currentScope: CialloScope = globalScope
     private set
 
+  /** 0-based source line of the statement being evaluated, or -1 before the first statement. */
+  var currentLine: Int = -1
+    private set
+
   val operations: CialloOperations get() = environment.operations
 
   private val variableOps = setOf("local", "mount", "set")
@@ -71,6 +75,8 @@ class CialloInterpreter(
 
   override fun visitStatement(ctx: CialloParser.StatementContext): CialloValue {
     val expression = ctx.expression()
+    currentLine = ((expression.start?.line ?: 1) - 1).coerceAtLeast(0)
+    environment.lineListener?.invoke(currentLine)
     val chain = singleChain(expression)
     if (chain != null) {
       val segments = chain.segment()
@@ -401,10 +407,24 @@ class CialloInterpreter(
    */
   fun resolveName(name: String, result: CialloValue? = null): CialloValue? {
     result?.let { return it }
-    currentScope.lookup(name)?.let { return it }
+    lookupVariable(name)?.let { return it }
     environment.natives[name]?.let { return CialloNativeValue(name, it) }
     environment.symbols[name]?.let { return it }
     return nameResolvers().firstNotNullOfOrNull { it.resolve(this, listOf(name)) }
+  }
+
+  /** Looks a variable up in the executing scope chain, then in the interpreter's global scope. */
+  private fun lookupVariable(name: String): CialloValue? {
+    currentScope.lookup(name)?.let { return it }
+    if (globalScope !== currentScope) globalScope.lookup(name)?.let { return it }
+    return null
+  }
+
+  /** Assigns an existing variable in the executing scope chain or the interpreter's global scope. */
+  private fun assignVariable(name: String, value: CialloValue) {
+    if (currentScope.assignExisting(name, value)) return
+    if (globalScope !== currentScope && globalScope.assignExisting(name, value)) return
+    throw CialloRuntimeException("cannot set undefined variable '$name'")
   }
 
   /** `@x`: variables and registered symbols first, then the `@MethodEntry` components. */
@@ -412,7 +432,7 @@ class CialloInterpreter(
     val path = symbol.path
     if (path.isEmpty()) throw CialloRuntimeException("empty name literal")
 
-    currentScope.lookup(path.first())?.let { return memberPath(it, path.drop(1)) }
+    lookupVariable(path.first())?.let { return memberPath(it, path.drop(1)) }
     environment.symbols[symbol.name]?.let { return it }
     environment.symbols[path.first()]?.let { return memberPath(it, path.drop(1)) }
     return nameResolvers().firstNotNullOfOrNull { it.resolve(this, path) }
@@ -435,8 +455,9 @@ class CialloInterpreter(
   fun callFunction(name: String, args: List<CialloValue>, result: CialloValue? = null): CialloValue? {
     result?.let { return it }
     val context = context()
-    val local = currentScope.lookup(name)
+    val local = lookupVariable(name)
     if (local != null) {
+      if (local is CialloCallableValue) return local.call(context, args)
       val native = local as? CialloNativeValue
         ?: throw CialloRuntimeException("'" + name + "' is not a function")
       return native.native.invoke(context, args)
@@ -476,11 +497,11 @@ class CialloInterpreter(
       // Inside `obj.apply{ ... }` the name may be a field of the entered object:
       // assign the field too, then update the variable the name refers to.
       if (name !in variableOps) {
-        currentScope.lookup(variable)?.let { exposed ->
+        lookupVariable(variable)?.let { exposed ->
           if (exposed !== receiver) runCatching { setMemberValue(exposed, variable, value) }
         }
       }
-      currentScope.assign(variable, value)
+      assignVariable(variable, value)
       return value
     }
     return setMemberValue(receiver, name, value)
@@ -559,7 +580,7 @@ class CialloInterpreter(
       return setMember(parent, path.last(), value)
     }
     if (path.isEmpty()) throw CialloRuntimeException("'set' needs a name")
-    currentScope.assign(path[0], value)
+    assignVariable(path[0], value)
     return value
   }
 

@@ -32,15 +32,18 @@ object CialloSceneExporter : SceneExporter {
       if (sceneContent is Block) "Blocks.${recorder.contentName(sceneContent.name)}"
       else "Blocks.itemSource"
 
-    val scene = CialloBlockSpec.builder()
+    // Emit the flat document form (`target @Blocks.x` plus top-level `world`/`frame`), the shape
+    // CialloPonder.define and the Ciallo scene editor accept directly.
+    val file = CialloFileSpec.builder("RecordedScene")
     if (sceneContent !is Block) {
-      scene.addComment("原场景内容不是方块: ${sceneContent?.name ?: "unknown"}，请自行替换 header")
+      file.addComment("原场景内容不是方块: ${sceneContent?.name ?: "unknown"}，请自行替换 target")
     }
-    scene.addStatement("duration %L", tick(recorder.duration))
+    file.addStatement("target %A", head)
+    file.addStatement("duration %L", tick(recorder.duration))
 
     val worldBody = CialloBlockSpec.builder()
     appendMap(worldBody, map, recorder)
-    scene.addChain(
+    file.addStatement(
       CialloChainSpec.builder("world")
         .addArgument("%L", map.width)
         .addArgument("%L", map.height)
@@ -53,7 +56,7 @@ object CialloSceneExporter : SceneExporter {
       .forEach { keyframe ->
         val body = CialloBlockSpec.builder()
         keyframe.actions.forEach { appendAction(body, it, recorder) }
-        scene.addChain(
+        file.addStatement(
           CialloChainSpec.builder("frame")
             .addArgument("%L", tick(keyframe.tick))
             .block(body.build())
@@ -61,9 +64,7 @@ object CialloSceneExporter : SceneExporter {
         )
       }
 
-    val script =
-      CialloChainSpec.symbolBuilder(head).addCall("scene", scene.build()).build()
-    return CialloFileSpec.builder("RecordedScene").addStatement(script).build().formatted()
+    return file.build().formatted()
   }
 
   private fun appendMap(
@@ -173,6 +174,116 @@ object CialloSceneExporter : SceneExporter {
         }
         out.addChain(configureChain(config, action.x, action.y))
       }
+      is RecordedAction.PlanAdd -> {
+        val ref = contentRef(Vars.content.block(action.block), recorder) ?: return
+        val config = action.config?.let { cialloConfig(it) }
+        if (action.config != null && config == null) {
+          out.addComment(
+            "不支持的配置: ${action.config!!.javaClass.simpleName} @ (${action.x}, ${action.y})"
+          )
+        }
+        val chain =
+          CialloChainSpec.builder("plan")
+            .addValueArgument("%A", ref)
+            .apply {
+              if (config != null) {
+                addMember("config")
+                addValue(config)
+              }
+            }
+            .apply {
+              if (action.rotation != 0) {
+                addMember("rotation")
+                addValue(CialloCodeBlock.of("%L", action.rotation))
+              }
+            }
+            .addCall("at", action.x, action.y)
+            .build()
+        out.addChain(chain)
+      }
+      is RecordedAction.PlanConfigure -> {
+        val config = cialloConfig(action.value) ?: run {
+          out.addComment(
+            "不支持的配置: ${action.value?.javaClass?.simpleName ?: "null"} @ (${action.x}, ${action.y})"
+          )
+          return
+        }
+        out.addChain(
+          CialloChainSpec.builder("configurePlan")
+            .addValueArgumentCode(config)
+            .addCall("at", action.x, action.y)
+            .build()
+        )
+      }
+      is RecordedAction.ShowConfig ->
+        out.addChain(
+          CialloChainSpec.builder("at")
+            .addArgument("%L", action.x)
+            .addArgument("%L", action.y)
+            .addCall("showConfig", emptyList())
+            .build()
+        )
+      RecordedAction.HideConfig -> out.addChain(CialloChainSpec.builder("hideConfig").emptyCall().build())
+      is RecordedAction.Click -> {
+        val name = action.name
+        when {
+          action.root != null && action.path.isNotEmpty() -> {
+            // Structured click: `config child(5) child(5) click()` / `dialog ... click()`.
+            val chain = CialloChainSpec.builder(action.root)
+            for (step in action.path) {
+              when (step.kind) {
+                "imageButton" -> {
+                  chain.addMember("imageButton")
+                  chain.addValue(CialloCodeBlock.of("%S", step.text ?: ""))
+                }
+                "textButton" -> {
+                  chain.addMember("textButton")
+                  chain.addValue(CialloCodeBlock.of("%S", step.text ?: ""))
+                }
+                else -> {
+                  chain.addMember("child")
+                  chain.addValue(CialloCodeBlock.of("%L", step.index))
+                }
+              }
+            }
+            chain.addCall("click", emptyList())
+            out.addChain(chain.build())
+          }
+          action.root != null && action.configLocal -> {
+            // Fallback for tables that could not be walked structurally: local coordinates inside
+            // the live config/dialog root.
+            val chain =
+              CialloChainSpec.builder(action.root)
+                .addCall("element", emptyList())
+                .addCall("clickAt", CialloCodeBlock.of("%L", floatLiteral(action.localX)), CialloCodeBlock.of("%L", floatLiteral(action.localY)))
+            out.addChain(chain.build())
+          }
+          name != null -> {
+            if (action.root == "ui") {
+              out.addChain(
+                CialloChainSpec.builder("ui")
+                  .addArgument("%S", name)
+                  .addCall("click", emptyList())
+                  .build()
+              )
+            } else {
+              out.addChain(
+                CialloChainSpec.builder("clickUi")
+                  .addArgument("%S", name)
+                  .build()
+              )
+            }
+          }
+          else -> {
+            out.addChain(
+              CialloChainSpec.builder("clickScreen")
+                .addArgument("%L", floatLiteral(action.stageX))
+                .addArgument("%L", floatLiteral(action.stageY))
+                .build()
+            )
+          }
+        }
+      }
     }
   }
 
@@ -203,6 +314,12 @@ object CialloSceneExporter : SceneExporter {
   /** 时间轴上的时刻：整数写整数，否则写小数。 */
   private fun tick(value: Float): Any =
     if (value == value.toInt().toFloat()) value.toInt() else value
+
+  /** A float literal source Ciallo accepts: `12.0` (Ciallo has no `f` suffix, `12` would be Int). */
+  private fun floatLiteral(value: Float): String {
+    if (value == value.toInt().toFloat()) return "${value.toInt()}.0"
+    return value.toString()
+  }
 
   private fun setBlockChain(
     ref: String,

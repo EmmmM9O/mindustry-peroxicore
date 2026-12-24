@@ -41,6 +41,15 @@ enum class SceneInputKind{
  * [beforeInput] 按注册顺序调用，[afterInput] 按相反顺序调用。
  * 注意环境切换作用于整棵场景树，所以 hook 只应在自己的 UI 独占输入时（如全屏模态对话框）激活。
  */
+/**
+ * 场景根上的触摸观察者：在 [POCScene.touchDown] 命中目标后、把事件交给目标前调用。
+ *
+ * 录制器用它记录玩家点击了哪个 UI 元素。
+ */
+fun interface SceneTouchObserver{
+  fun touchDown(target: Element, stageX: Float, stageY: Float, pointer: Int, button: KeyCode)
+}
+
 interface SceneHook{
   /** 当前是否生效。为 false 时该 hook 不参与任何回调。 */
   fun isActive(): Boolean = true
@@ -120,7 +129,13 @@ class POCScene : Scene{
   private val touchFocuses = SnapshotSeq<TouchFocus>(true, 4, TouchFocus::class.java)
   /** 输入/更新扩展点，见 [SceneHook]。回调过程中允许增删（遍历用快照副本）。 */
   private val hooks = Seq<SceneHook>()
+  private val touchObservers = Seq<SceneTouchObserver>()
   private val highlights = Seq<ElementHighlight>()
+
+  /**
+   * 添加元素前的拦截器。返回 true 表示已处理（例如 Ponder 把全屏 Dialog 收进自己的 world）。
+   */
+  var addInterceptor: ((Element) -> Boolean)? = null
 
   private var viewportC: Viewport = object : ScreenViewport(){
     override fun calculateScissors(batchTransform: Mat, area: Rect, scissor: Rect){
@@ -163,6 +178,15 @@ class POCScene : Scene{
   /** 移除扩展点。 */
   fun removeHook(hook: SceneHook): Boolean = hooks.remove(hook, true)
 
+  /** 添加一个触摸观察者；重复添加同一实例是空操作。 */
+  fun addTouchObserver(observer: SceneTouchObserver){
+    if(touchObservers.any { it === observer }) return
+    touchObservers.add(observer)
+  }
+
+  /** 移除触摸观察者。 */
+  fun removeTouchObserver(observer: SceneTouchObserver): Boolean = touchObservers.remove(observer, true)
+
   /**
    * 给 [element] 加一次提醒式高亮：立即亮起，保持 [hold] 秒后在 [fade] 秒内淡出。
    *
@@ -177,6 +201,7 @@ class POCScene : Scene{
     fade: Float = 0.9f,
     thickness: Float = 2f,
     interp: Interp = Interp.smooth,
+    onFinish: (() -> Unit)? = null,
   ): ElementHighlight{
     val existing = findHighlight(element)
     if(existing != null){
@@ -186,19 +211,28 @@ class POCScene : Scene{
       existing.fade = fade
       existing.thickness = thickness
       existing.interp = interp
+      if(onFinish != null) existing.onFinish(onFinish)
       return existing
     }
-    return ElementHighlight(element, Color(color), thickness, hold, fade, interp).also(highlights::add)
+    val highlight = ElementHighlight(element, Color(color), thickness, hold, fade, interp)
+    if(onFinish != null) highlight.onFinish(onFinish)
+    highlights.add(highlight)
+    return highlight
   }
 
   /** 正在高亮的 [element]，没有则返回 null。 */
   fun findHighlight(element: Element): ElementHighlight? = highlights.find { it.element === element }
 
   /** 提前结束某个元素的高亮（立刻消失，不播完淡出）。 */
-  fun clearHighlight(element: Element): Boolean = highlights.remove { it.element === element }
+  fun clearHighlight(element: Element): Boolean{
+    val highlight = findHighlight(element) ?: return false
+    highlight.notifyFinished()
+    return highlights.remove(highlight, true)
+  }
 
   /** 结束所有高亮。 */
   fun clearHighlights(){
+    for(highlight in highlights) highlight.notifyFinished()
     highlights.clear()
   }
 
@@ -349,7 +383,10 @@ class POCScene : Scene{
     for(i in highlights.size - 1 downTo 0){
       val highlight = highlights[i]
       highlight.update(delta)
-      if(highlight.finished) highlights.remove(i)
+      if(highlight.finished){
+        highlight.notifyFinished()
+        highlights.remove(i)
+      }
     }
   }
 
@@ -508,10 +545,13 @@ class POCScene : Scene{
     event.keyCode = button
 
     val target = hit(tempCoords.x, tempCoords.y, true)
-    if(target == null){
-      if(root.touchable == Touchable.enabled) root.fire(event)
-    }else{
+    if(target != null){
+      if(touchObservers.size > 0){
+        for(i in 0 until touchObservers.size) touchObservers[i].touchDown(target, tempCoords.x, tempCoords.y, pointer, button)
+      }
       target.fire(event)
+    }else{
+      if(root.touchable == Touchable.enabled) root.fire(event)
     }
 
     val handled = event.handled
@@ -763,6 +803,7 @@ class POCScene : Scene{
 
   /** Adds an actor to the root of the scene. */
   override fun add(actor: Element){
+    if(addInterceptor?.invoke(actor) == true) return
     root.addChild(actor)
   }
 
@@ -799,6 +840,7 @@ class POCScene : Scene{
   /** Removes the root's children, actions, and listeners. */
   override fun clear(){
     unfocusAll()
+    clearHighlights()
     root.clear()
   }
 

@@ -63,7 +63,8 @@ Ciallo 没有对象字面量；对象来自宿主注册或 `apply`。成员访�
 - **字符串**：`size/length`、`upper/lower/trim`、`contains/split/startsWith/endsWith`、`get`、`toInt/toFloat`
 - **数组**：`size/length/first/last/empty`、`add/get/set/remove/clear`、`join/contains/indexOf`、`map/filter/each`
 - **时间**：`1s` `1m` `1h` `60t`（`t` 是游戏 tick，`1s = 60t`）；`millis/seconds/ticks/amount/unit`、`toMillis()/toSeconds()/toTicks()`
-- **块**：`run/then/apply`（最多一个参数，绑定为 `it`）
+- **块**：`run/then/apply/also/let`（最多一个参数，绑定为 `it`）
+- **通用作用域函数**（与 Kotlin 对应）：任意值都可以 `.apply { ... }`（块内可直接调用该值的成员，返回接收者）、`.also { ... }`（`it` 为接收者，返回接收者）、`.let { ... }`（`it` 为接收者，返回块的结果）
 
 比较辅助只有成员形式；自由函数只有 `add/sub/mul/div`。
 
@@ -74,12 +75,18 @@ Ciallo 没有对象字面量；对象来自宿主注册或 `apply`。成员访�
 | 用法 | 绑定 |
 |---|---|
 | `then{...}` / `run{...}` | 无 |
+| `promise.then{...}` | `it` = promise 解析出的值（如 `build` 建成的建筑、`highlight` 高亮的元素）；块最后值是 Promise 时可继续 `.then { ... }` 串行 |
+| `element.highlight()` | 返回 Promise，高亮播完后 resolve |
+| `element.click()` / `clickAt()` | 先高亮，播完再触发点击；返回 Promise |
 | `run(v){...}` | `it = v` |
 | `repeat(n){...}` / `loop(n){...}` | `it = 0..n-1` |
 | `ifTrue(cond){...}` | 条件为真才执行 |
 | `loop{...}` | 块返回真值则继续（上限 100 万次） |
 | `arr.map{...}` / `filter{...}` / `each{...}` | `it`、`index`、`acc` |
 | `obj.apply{...}` | 对象字段成为该作用域变量，可读可写 |
+| `value.apply{...}` | 通用：块内成员按接收者解析（`[1, 2].apply { add(3) }`），返回 `value`（对象/数组/块保留各自的专属 `apply`） |
+| `value.also{...}` | 通用：`it = value`，返回 `value` |
+| `value.let{...}` | 通用：`it = value`，返回块最后一个表达式的值 |
 
 - `local` 定义在当前作用域，重复定义报错；`mount` 总是定义到全局，重复定义报错；`set` 向外查找，未定义报错。
 - `loop` 需显式返回条件：

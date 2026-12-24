@@ -97,6 +97,68 @@ open class PCodeArea @JvmOverloads constructor(
   var structurePath: List<String> = emptyList()
     private set
 
+  /**
+   * 0-based line the running script is currently at, drawn as a translucent band with its line
+   * number tinted. `null` hides the marker.
+   */
+  var executionLine: Int? = null
+    set(value) {
+      if (field == value) return
+      field = value
+      if (value != null) revealExecutionLine(value)
+    }
+
+  /**
+   * Fractional first visible line used for smooth scrolling.
+   *
+   * [firstLineShowing] is an Int that arc's TextArea expects; animating the line jump directly on
+   * that field would make the scroll snap. The drawn window uses [scrollFirstLine] instead, and
+   * `act()` settles it to the target line; when no animation is running it equals
+   * [firstLineShowing] so all hand-written geometry stays consistent.
+   */
+  private var scrollFirstLine: Float = 0f
+  private var scrollTargetLine: Int = 0
+  private var scrollAnimating: Boolean = false
+  /** Value written to [firstLineShowing] by the last animation step or scroll command. */
+  private var lastShownFirstLine: Int = 0
+  private var scrollAnimFrom: Float = 0f
+  private var scrollAnimTo: Float = 0f
+  private var scrollAnimElapsed: Float = 0f
+  private var scrollAnimDuration: Float = 0.3f
+
+  /** Whether the visible window should currently animate towards [scrollTargetLine]. */
+  private fun scrollTo(line: Int) {
+    val visible = linesShowing
+    if (visible <= 0) {
+      scrollFirstLine = line.toFloat()
+      scrollTargetLine = line
+      scrollAnimating = false
+      firstLineShowing = line
+      return
+    }
+    val maxFirst = (visibleLineCount - visible).coerceAtLeast(0)
+    val target = line.coerceIn(0, maxFirst)
+    scrollTargetLine = target
+    val distance = kotlin.math.abs(scrollFirstLine - target)
+    if (distance <= 0.01f) {
+      scrollFirstLine = target.toFloat()
+      scrollAnimating = false
+      firstLineShowing = target
+      lastShownFirstLine = target
+      return
+    }
+    scrollAnimFrom = scrollFirstLine
+    scrollAnimTo = target.toFloat()
+    scrollAnimElapsed = 0f
+    // Longer jumps take slightly longer, but always feel like a short eased animation.
+    scrollAnimDuration = (0.2f + 0.012f * distance).coerceIn(0.22f, 0.55f)
+    scrollAnimating = true
+  }
+
+  /** Extra vertical pixel offset produced by the fractional part of [scrollFirstLine]. */
+  private val scrollOffset: Float
+    get() = (scrollFirstLine - firstLineShowing) * renderer.lineHeight
+
   /** Floating tip shown while hovering an error line. */
   private var diagnosticTip: Table? = null
   private var diagnosticTipLine: Int = -1
@@ -736,6 +798,22 @@ open class PCodeArea @JvmOverloads constructor(
    * `TextArea.showCursor` does this, but it is package-private, so an on-screen keyboard driving
    * the editor has to do it here.
    */
+  /** Scrolls [line] into the visible window without moving the caret. */
+  fun revealExecutionLine(line: Int) {
+    val target = line.coerceIn(0, (visibleLineCount - 1).coerceAtLeast(0))
+    val visible = linesShowing
+    if (visible <= 0) return
+    val current = if (scrollAnimating) scrollTargetLine else firstLineShowing
+    val desired =
+      when {
+        target < current -> target
+        target >= current + visible -> target - visible + 1
+        else -> current
+      }
+    val maxFirst = (visibleLineCount - visible).coerceAtLeast(0)
+    scrollTo(desired.coerceIn(0, maxFirst))
+  }
+
   private fun revealCaret() {
     val visible = linesShowing
     if (visible <= 0) return
@@ -746,6 +824,10 @@ open class PCodeArea @JvmOverloads constructor(
     }
     val maxFirst = (visibleLineCount - visible).coerceAtLeast(0)
     firstLineShowing = firstLineShowing.coerceIn(0, maxFirst)
+    scrollFirstLine = firstLineShowing.toFloat()
+    scrollTargetLine = firstLineShowing
+    scrollAnimating = false
+    lastShownFirstLine = firstLineShowing
   }
 
   // -----------------------------------------------------------------------------------
@@ -799,7 +881,7 @@ open class PCodeArea @JvmOverloads constructor(
   /** Row index under a local y, in the same space as [letterUnderCursor]. */
   private fun lineAtLocalY(y: Float): Int {
     val top = getTextY(style.font, currentBackground())
-    val line = firstLineShowing + kotlin.math.floor((top - y) / renderer.lineHeight).toInt()
+    val line = firstLineShowing + kotlin.math.floor((top - y + scrollOffset) / renderer.lineHeight).toInt()
     return line.coerceIn(0, (visibleLineCount - 1).coerceAtLeast(0))
   }
 
@@ -834,7 +916,7 @@ open class PCodeArea @JvmOverloads constructor(
     // Local x of the line end in the same space TextArea draws at (x + bgLeft + textOffset +
     // gutter + glyphs), then converted to stage coordinates so the tip is a scene sibling.
     val localX = bgLeft + textOffset + gutterWidth + lineWidth + Scl.scl(8f)
-    val localY = height - bgTop - (if (structureBar) structureBarHeight else 0f) - (line - firstLineShowing) * renderer.lineHeight - renderer.lineHeight / 2f
+    val localY = height - bgTop - (if (structureBar) structureBarHeight else 0f) - (line - firstLineShowing) * renderer.lineHeight + scrollOffset - renderer.lineHeight / 2f
     val stagePoint = localToStageCoordinates(Tmp.v1.set(localX, localY))
     val tipX = stagePoint.x.coerceIn(Scl.scl(4f), (stage.width - tip.width - Scl.scl(4f)).coerceAtLeast(Scl.scl(4f)))
     val tipY = (stagePoint.y - tip.height / 2f).coerceIn(Scl.scl(4f), (stage.height - tip.height - Scl.scl(4f)).coerceAtLeast(Scl.scl(4f)))
@@ -1145,6 +1227,15 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   /**
+   * No minimum size: a cell that grows the editor must be free to shrink it when its dialog is
+   * resized, instead of forcing the dialog wider than the screen. Drawing and scrolling already
+   * clamp to the actual bounds, so a tiny editor is safe.
+   */
+  override fun getMinWidth(): Float = 0f
+
+  override fun getMinHeight(): Float = 0f
+
+  /**
    * Visible line count, reduced by the status bar.
    *
    * [TextArea.sizeChanged] computes `linesShowing` from the full height; recomputing here keeps
@@ -1193,16 +1284,64 @@ open class PCodeArea @JvmOverloads constructor(
    * above the background instead of being covered by it. Indent guides are drawn from
    * [drawText] instead, which is the only hook that runs after the background and before the text.
    */
+  /** Advances the smooth scroll animation; called by the scene's act pass. */
+  override fun act(delta: Float) {
+    super.act(delta)
+    // TextArea's own caret-following (typing, arrow keys) writes firstLineShowing directly; adopt
+    // that jump and stop any running animation instead of fighting it.
+    if (scrollAnimating && firstLineShowing != lastShownFirstLine) {
+      scrollAnimating = false
+      scrollFirstLine = firstLineShowing.toFloat()
+      scrollTargetLine = firstLineShowing
+      lastShownFirstLine = firstLineShowing
+    }
+    if (!scrollAnimating) {
+      // Keep the fractional position glued to the target when anything clamps firstLineShowing.
+      if (kotlin.math.abs(scrollFirstLine - firstLineShowing) > 0.01f) {
+        scrollFirstLine = firstLineShowing.toFloat()
+      }
+      scrollTargetLine = firstLineShowing
+      return
+    }
+    scrollAnimElapsed += delta
+    val t = (scrollAnimElapsed / scrollAnimDuration).coerceIn(0f, 1f)
+    val eased = arc.math.Interp.smoother.apply(t)
+    scrollFirstLine = scrollAnimFrom + (scrollAnimTo - scrollAnimFrom) * eased
+    if (t >= 1f) {
+      scrollFirstLine = scrollAnimTo
+      firstLineShowing = scrollAnimTo.toInt().coerceAtLeast(0)
+      scrollAnimating = false
+    } else {
+      // Draw from the line at or above the viewport top (floor) and slide the whole block by the
+      // fractional part; `draw()` clips to the editor bounds so the partially visible line never
+      // bleeds over the toolbar or status strip.
+      firstLineShowing = kotlin.math.floor(scrollFirstLine).toInt().coerceAtLeast(0)
+    }
+    lastShownFirstLine = firstLineShowing
+  }
+
   override fun draw() {
+    if (!scrollAnimating && kotlin.math.abs(scrollFirstLine - firstLineShowing) > 0.01f) {
+      scrollFirstLine = firstLineShowing.toFloat()
+      scrollTargetLine = firstLineShowing
+      lastShownFirstLine = firstLineShowing
+    }
     refreshHighlight()
     refreshDiagnostics()
     refreshStructure()
     refreshLayout()
-    super.draw()
-    drawLineNumbers()
-    drawStatusBar()
-    drawStructureBar()
-    drawScrollBar()
+    // A fractional scroll leaves the top line partially above the editor; clip to our bounds so it
+    // is cut at the top edge instead of painting over the toolbar above.
+    val clipped = scrollOffset > 0.01f && clipBegin(x, y, width, height)
+    try {
+      super.draw()
+      drawLineNumbers()
+      drawStatusBar()
+      drawStructureBar()
+      drawScrollBar()
+    } finally {
+      if (clipped) clipEnd()
+    }
   }
 
   // -----------------------------------------------------------------------------------
@@ -1239,7 +1378,7 @@ open class PCodeArea @JvmOverloads constructor(
     val knobHeight = (trackHeight * visible / total).coerceAtLeast(Scl.scl(24f))
     val maxScroll = (total - visible).coerceAtLeast(1)
     // fraction 0 == top of the document, drawn at the top of the track.
-    val fraction = (firstLineShowing.toFloat() / maxScroll).coerceIn(0f, 1f)
+    val fraction = (scrollFirstLine / maxScroll).coerceIn(0f, 1f)
     val knobY = trackBottom + (trackHeight - knobHeight) * (1f - fraction)
 
     Draw.color(language.palette.comment ?: Color.gray)
@@ -1277,6 +1416,9 @@ open class PCodeArea @JvmOverloads constructor(
     val visible = linesShowing
     val maxFirst = (visibleLineCount - visible).coerceAtLeast(0)
     firstLineShowing = (fromTop * maxFirst).toInt().coerceIn(0, maxFirst)
+    scrollFirstLine = firstLineShowing.toFloat()
+    scrollTargetLine = firstLineShowing
+    scrollAnimating = false
   }
 
   /**
@@ -1294,13 +1436,27 @@ open class PCodeArea @JvmOverloads constructor(
     var drawn = false
     for (line in first until last) {
       if (!hasDiagnostic(line)) continue
-      val top = y - (line - first) * lineHeight
+      val top = y - (line - first) * lineHeight + scrollOffset
       Draw.color(ERROR_LINE)
       Draw.alpha(Draw.getColor().a * parentAlpha)
       Fill.rect(this.x + width / 2f, top - lineHeight / 2f, width, lineHeight)
       drawn = true
     }
     if (drawn) Draw.color()
+  }
+
+  /** Tints the line the running script is executing, behind the glyphs. */
+  protected fun drawExecutionLine(y: Float) {
+    val line = executionLine ?: return
+    val first = firstLineShowing
+    val visible = linesShowing
+    if (line < first || line >= first + visible) return
+    val lineHeight = renderer.lineHeight
+    val top = y - (line - first) * lineHeight + scrollOffset
+    Draw.color(EXEC_LINE)
+    Draw.alpha(Draw.getColor().a * parentAlpha)
+    Fill.rect(this.x + width / 2f, top - lineHeight / 2f, width, lineHeight)
+    Draw.color()
   }
 
   /** One faint vertical guide per indent level, for visible lines only. */
@@ -1330,7 +1486,7 @@ open class PCodeArea @JvmOverloads constructor(
       var level = 1
       while (level * unit <= spaces) {
         val gx = left + level * unit * spaceWidth
-        val gy = top - (line - first) * lineHeight
+        val gy = top - (line - first) * lineHeight + scrollOffset
         Lines.line(gx, gy, gx, gy - lineHeight)
         level++
       }
@@ -1364,10 +1520,11 @@ open class PCodeArea @JvmOverloads constructor(
       val color =
         when {
           hasDiagnostic(line) -> ERROR
+          line == executionLine -> EXEC
           line == cursorLine -> active
           else -> normal
         }
-      renderer.drawText(label, right - width, top - (line - first) * lineHeight, color)
+      renderer.drawText(label, right - width, top - (line - first) * lineHeight + scrollOffset, color)
     }
 
     // Divider between gutter and code.
@@ -1459,11 +1616,13 @@ open class PCodeArea @JvmOverloads constructor(
     val color = language.palette.comment ?: Color.lightGray
     val (row, column) = cursorRowColumn()
     val languageTag = language.name.ifEmpty { "text" }
+    val execLine = executionLine
     val info =
       buildString {
         append("Ln ").append(row).append(", Col ").append(column)
         append("   ").append(languageTag)
         append("   ").append(text.length).append(" chars")
+        if (execLine != null) append("   运行 Ln ").append(execLine + 1)
       }
 
     // Vertically centre the glyphs in the strip: cap tops sit half the leftover space down.
@@ -1538,6 +1697,7 @@ open class PCodeArea @JvmOverloads constructor(
   override fun drawText(font: Font, x: Float, y: Float) {
     // Runs after the background and before the glyphs, the only correct slots for the tint and guides.
     drawDiagnosticLines(y)
+    drawExecutionLine(y)
     drawIndentGuides()
 
     val shifted = x + gutterWidth
@@ -1550,7 +1710,7 @@ open class PCodeArea @JvmOverloads constructor(
     }
     val first = firstLineShowing
     val last = (first + linesShowing).coerceAtMost(visibleLineCount)
-    r.draw(layout, shifted, y, first, last)
+    r.draw(layout, shifted, y + scrollOffset, first, last)
     drawDiagnosticInline(shifted, y)
   }
 
@@ -1575,7 +1735,7 @@ open class PCodeArea @JvmOverloads constructor(
       if (available <= Scl.scl(16f)) continue
       val label = "! " + diagnostic.message
       val fitted = fitStatusText(label, available)
-      val top = y - (line - first) * lineHeight
+      val top = y - (line - first) * lineHeight + scrollOffset
       renderer.drawText(fitted, startX, top, ERROR)
     }
     Draw.color()
@@ -1588,7 +1748,7 @@ open class PCodeArea @JvmOverloads constructor(
     try {
       val colors = tokens
       if (colors.isEmpty()) {
-        var offsetY = 0f
+        var offsetY = scrollOffset
         var line = firstLineShowing
         val lastLine = (firstLineShowing + linesShowing).coerceAtMost(visibleLineCount)
         while (line < lastLine) {
@@ -1603,7 +1763,7 @@ open class PCodeArea @JvmOverloads constructor(
 
       val layout = tokenColorLayout(colors)
       val cache = arcLineCache ?: FontCache(font).also { arcLineCache = it }
-      var offsetY = 0f
+      var offsetY = scrollOffset
       var line = firstLineShowing
       val lastLine = (firstLineShowing + linesShowing).coerceAtMost(visibleLineCount)
       val lineLayout = arcLineLayout
@@ -1663,7 +1823,7 @@ open class PCodeArea @JvmOverloads constructor(
     val r = renderer
     val layout = codeLayout
     if (r is ArcCodeTextRenderer || layout == null) {
-      super.drawCursor(cursorPatch, font, x + gutterWidth, y)
+      super.drawCursor(cursorPatch, font, x + gutterWidth, y + scrollOffset)
       return
     }
 
@@ -1671,7 +1831,7 @@ open class PCodeArea @JvmOverloads constructor(
     val caretX = r.caretX(layout, cursorLine, column)
     cursorPatch.draw(
       x + gutterWidth + caretX,
-      y - font.descent / 2f - (cursorLine - firstLineShowing + 1) * r.lineHeight,
+      y - font.descent / 2f - (cursorLine - firstLineShowing + 1) * r.lineHeight + scrollOffset,
       cursorPatch.minWidth,
       r.lineHeight,
     )
@@ -1681,7 +1841,7 @@ open class PCodeArea @JvmOverloads constructor(
     val r = renderer
     val layout = codeLayout
     if (r is ArcCodeTextRenderer || layout == null) {
-      super.drawSelection(selection, font, x + gutterWidth, y)
+      super.drawSelection(selection, font, x + gutterWidth, y + scrollOffset)
       return
     }
 
@@ -1702,7 +1862,7 @@ open class PCodeArea @JvmOverloads constructor(
       val toX = r.caretX(layout, line, to)
       selection.draw(
         x + gutterWidth + fromX,
-        y - r.lineHeight - font.descent - (line - first) * r.lineHeight,
+        y - r.lineHeight - font.descent - (line - first) * r.lineHeight + scrollOffset,
         toX - fromX,
         r.lineHeight,
       )
@@ -2017,6 +2177,12 @@ open class PCodeArea @JvmOverloads constructor(
 
     /** Translucent red band painted behind a line with a diagnostic. */
     private val ERROR_LINE: Color = Color.valueOf("ff555538")
+
+    /** Opaque accent used for the line number of the statement currently executing. */
+    private val EXEC: Color = Color.valueOf("7aa2f7ff")
+
+    /** Translucent accent band painted behind the statement currently executing. */
+    private val EXEC_LINE: Color = Color.valueOf("7aa2f738")
 
     /** Wrap width of the hover diagnostic tip, in unscaled units. */
     private const val DIAGNOSTIC_TIP_WIDTH_DP = 260f

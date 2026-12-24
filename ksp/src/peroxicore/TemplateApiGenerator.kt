@@ -131,8 +131,11 @@ class TemplateApiProcessor(
           positionFunction = name
         }
         // A Unit-returning free function is a verb (it changes the world or the timeline), so a
-        // scene body must record it; a value-returning one is a computation and runs immediately.
-        val record = if (function.returnsUnit()) ", record = true" else ""
+        // scene body must record it; a @ToAction that returns a Promise (highlight/click/build)
+        // is also a verb despite its value, so it must be recorded too.
+        val record =
+          if (function.returnsUnit() || function.hasAnnotation(Annotations.ToAction)) ", record = true"
+          else ""
         // The declared result type lets the editor complete `at(1, 3).` with the members of what
         // `at` returns. Scalars and generics have no alias, so they are simply omitted.
         val returns = cialloReturns(function)
@@ -159,7 +162,9 @@ class TemplateApiProcessor(
           "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)$doc) { _, receiver, args ->"
         )
       } else {
-        val record = if (function.returnsUnit()) ", record = true" else ""
+        val record =
+          if (function.returnsUnit() || function.hasAnnotation(Annotations.ToAction)) ", record = true"
+          else ""
         body.appendLine(
           "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns$doc) { _, receiver, args ->"
         )

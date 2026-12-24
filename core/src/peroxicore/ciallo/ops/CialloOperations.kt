@@ -232,6 +232,8 @@ class CialloOperations {
             CialloTimeLiterals,
             // `value localTo @x` / `mountTo` / `setTo`, the receiver-first variable operations.
             CialloReceiverAssignment,
+            // Universal scope functions `value.apply { ... }` / `value.let { ... }`.
+            CialloScopeFunctions,
           )
         )
       }

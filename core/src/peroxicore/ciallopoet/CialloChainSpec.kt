@@ -52,12 +52,14 @@ private constructor(
   val headArguments: List<CialloCodeBlock>,
   val headBlock: CialloBlockSpec?,
   val headBare: Boolean,
+  val headEmptyCall: Boolean,
   val steps: List<CialloChainStep>,
 ) {
   fun toBuilder(): Builder = Builder(base).also { builder ->
     builder.headArguments += headArguments
     builder.headBlock = headBlock
     builder.headBare = headBare
+    builder.headEmptyCall = headEmptyCall
     builder.steps += steps
   }
 
@@ -69,13 +71,22 @@ private constructor(
       is CialloChainBase.Block -> head.block.emit(writer)
     }
     emitArguments(writer, headArguments, headBlock, headBare)
+    if (headArguments.isEmpty() && headBlock == null && headEmptyCall) {
+      writer.emit("()")
+    }
 
     for (step in steps) {
       when (step) {
         is CialloChainStep.Member -> writer.emit(" ").emit(CialloLiterals.nameLiteral(step.name))
         is CialloChainStep.Call -> {
           writer.emit(" ").emit(CialloLiterals.nameLiteral(step.name))
-          emitArguments(writer, step.args, step.block, step.bare)
+          if (step.args.isEmpty() && step.block == null) {
+            // A call step without arguments or a block is a zero-argument call `foo()`;
+            // a bare member read is represented by [CialloChainStep.Member] instead.
+            writer.emit("()")
+          } else {
+            emitArguments(writer, step.args, step.block, step.bare)
+          }
         }
       }
     }
@@ -112,7 +123,11 @@ private constructor(
     internal val headArguments: MutableList<CialloCodeBlock> = mutableListOf()
     internal var headBlock: CialloBlockSpec? = null
     internal var headBare: Boolean = false
+    internal var headEmptyCall: Boolean = false
     internal val steps: MutableList<CialloChainStep> = mutableListOf()
+
+    /** Marks the head as a zero-argument call, emitting `name()` instead of a bare read. */
+    fun emptyCall(): Builder = apply { headEmptyCall = true }
 
     /** Adds a parenthesised head argument: `print(@x)`. */
     fun addArgument(format: String, vararg args: Any?): Builder = apply {
@@ -192,11 +207,19 @@ private constructor(
         headArguments.toList(),
         headBlock,
         headBare,
+        headEmptyCall,
         steps.toList(),
       )
     }
 
     private fun validate() {
+      if (headEmptyCall) {
+        check(base is CialloChainBase.Name) { "only a name can be a zero-argument call" }
+        check(headArguments.isEmpty() && headBlock == null) {
+          "a zero-argument call cannot also take arguments or a block"
+        }
+        return
+      }
       if (headArguments.isEmpty() && headBlock == null) return
       check(base is CialloChainBase.Name) {
         when (base) {

@@ -163,9 +163,142 @@ class CialloHostOverload(
  * moment.  Receiver and arguments are already resolved, so no re-parsing is
  * involved.
  */
-fun interface CialloRecordedStep {
+interface CialloRecordedStep {
+  /** 0-based source line that produced this step, when the host knows it. */
+  val line: Int? get() = null
+
   fun replay(context: CialloCallContext): CialloValue
 }
+
+/**
+ * A host result that finishes later and can run a callback when it does.
+ *
+ * Ponder's `promise` returned by `build` implements it so `build ... at(x, y) then { ... }` can
+ * defer the block until the building finishes constructing.
+ */
+fun interface CialloThenable {
+  /**
+   * Attaches [action] to run when the value is ready.
+   *
+   * The callback receives the resolved host value (for Ponder's `build` this is the constructed
+   * [mindustry.gen.Building], or null when nothing was produced), so Ciallo `then { ... }` can
+   * expose it as `@it`.
+   */
+  fun cialloThen(action: (Any?) -> Unit)
+}
+
+/**
+ * A chainable promise exposed to Ciallo by `then { ... }`.
+ *
+ * When the source finishes, [block] runs with `it` bound to the completed value. If the block's
+ * last value is itself a thenable (another `build`, `highlight`, `click`, ...) this promise waits
+ * for that and resolves with its value, so `then { ... } then { ... }` runs sequentially.
+ */
+class CialloChainedPromise(
+  private val promiseContext: CialloCallContext,
+  private val wrap: (Any?) -> CialloValue,
+  source: CialloThenable,
+  private val block: CialloBlockValue,
+) : CialloValue, CialloThenable {
+  private var settled = false
+  private var settledValue: CialloValue = CialloNil.INSTANCE
+  private val waiters = mutableListOf<(CialloValue) -> Unit>()
+
+  init {
+    source.cialloThen { resolved -> runBlockWith(wrap(resolved)) }
+  }
+
+  private fun runBlockWith(value: CialloValue) {
+    val result =
+      try {
+        CialloInterpreter(promiseContext.environment, promiseContext.interpreter.globalScope)
+          .executeBlock(block.block, mapOf("it" to value))
+      } catch (error: Throwable) {
+        settle(CialloNil.INSTANCE)
+        throw error
+      }
+    val nested = result.hostValue as? CialloThenable
+    if (nested != null && nested !== this) {
+      nested.cialloThen { resolved -> settle(wrap(resolved)) }
+    } else {
+      settle(result)
+    }
+  }
+
+  private fun settle(value: CialloValue) {
+    if (settled) return
+    settled = true
+    settledValue = value
+    if (waiters.isNotEmpty()) {
+      val pending = waiters.toList()
+      waiters.clear()
+      for (waiter in pending) waiter(value)
+    }
+  }
+
+  override fun cialloThen(action: (Any?) -> Unit) {
+    if (settled) {
+      action(settledValue)
+    } else {
+      waiters += { value -> action(value) }
+    }
+  }
+
+  override val kind: CialloKind get() = CialloKind.Host
+
+  internal val wrapFn: (Any?) -> CialloValue get() = wrap
+
+  override fun display(): String = if (settled) settledValue.display() else "<promise>"
+
+  /** Members of a chained promise: chaining another `then { ... }`. */
+  override val members: CialloMembers get() = chainedPromiseMembers
+}
+
+private val chainedPromiseMembers: CialloMembers =
+  memberTable {
+    method("then") { context, value, args ->
+      val chained = value as CialloChainedPromise
+      val next =
+        args.lastOrNull() as? CialloBlockValue
+          ?: throw CialloRuntimeException("then expects a block")
+      CialloChainedPromise(context, chained.wrapFn, chained, next)
+    }
+  }
+
+/**
+ * Value returned while a world action is being recorded.
+ *
+ * Continuing the chain with `then { ... }` attaches the block as a continuation of the recorded
+ * action; at replay the block runs when the action's result finishes (or immediately when the
+ * result is not [CialloThenable]).
+ */
+class CialloRecordedActionValue(
+  val continuations: MutableList<CialloBlockValue> = mutableListOf(),
+) : CialloValue {
+  /** The live result once the step replayed; before that the placeholder itself answers `then`. */
+  var resolved: CialloValue? = null
+
+  override val kind: CialloKind get() = CialloKind.Host
+
+  override val members: CialloMembers
+    get() = resolved?.members ?: RecordedActionMembers
+
+  override fun memberTarget(): CialloValue = resolved ?: this
+
+  override fun display(): String = resolved?.display() ?: "<recorded-action>"
+}
+
+private val recordedActionTable: CialloMemberTable = memberTable {
+  method("then") { _, value, args ->
+    val block =
+      args.lastOrNull() as? CialloBlockValue
+        ?: throw CialloRuntimeException("then expects a block")
+    (value as CialloRecordedActionValue).continuations += block
+    value
+  }
+}
+
+object RecordedActionMembers : CialloMembers by recordedActionTable
 
 /** Receives the steps a script produces while it is being recorded. */
 fun interface CialloActionRecorder {
@@ -339,10 +472,96 @@ class CialloHostFunctions(
     val namedValues = named.mapValues { (_, value) -> context.resolve(value) }
     val recorder = recorder
     if (recorder != null && overloads[overload].record) {
-      recorder.record { replay ->
-        wrap(invokeRaw(replay, receiver, positionalValues, namedValues, overload))
-      }
-      return CialloNil.INSTANCE
+      val recorded = CialloRecordedActionValue()
+      val sourceLine = context.interpreter.currentLine.takeIf { it >= 0 }
+      recorder.record(
+        object : CialloRecordedStep {
+          override val line: Int? get() = sourceLine
+
+          override fun replay(replay: CialloCallContext): CialloValue {
+            val result = wrap(invokeRaw(replay, receiver, positionalValues, namedValues, overload))
+            recorded.resolved = result
+            val continuations = recorded.continuations.toList()
+            if (continuations.isEmpty()) return result
+            lateinit var runChain: (Int, CialloValue) -> Unit
+            runChain = { index, value ->
+              if (index < continuations.size) {
+                val block = continuations[index]
+                val blockResult =
+                  CialloInterpreter(replay.environment, replay.interpreter.globalScope)
+                    .executeBlock(block.block, mapOf("it" to value))
+                val nested = blockResult.hostValue as? CialloThenable
+                if (nested != null) {
+                  nested.cialloThen { resolved -> runChain(index + 1, wrap(resolved)) }
+                } else {
+                  runChain(index + 1, blockResult)
+                }
+              }
+            }
+            val thenable = result.hostValue as? CialloThenable
+            if (thenable != null) {
+              thenable.cialloThen { resolved -> runChain(0, wrap(resolved)) }
+            } else {
+              runChain(0, result)
+            }
+            return result
+          }
+        }
+      )
+      return recorded
+    }
+    return wrap(invokeRaw(context, receiver, positionalValues, namedValues, overload))
+  }
+
+  /** Runs a refined receiver action (after `at`) with the recorder active. */
+  fun callMember(
+    context: CialloCallContext,
+    receiver: Any?,
+    positional: List<CialloValue>,
+    named: Map<String, CialloValue> = emptyMap(),
+    overload: Int = select(context, positional, named.keys),
+  ): CialloValue {
+    val positionalValues = positional.map { context.resolve(it) }
+    val namedValues = named.mapValues { (_, value) -> context.resolve(value) }
+    val recorder = recorder
+    if (recorder != null && overloads[overload].record) {
+      val recorded = CialloRecordedActionValue()
+      val sourceLine = context.interpreter.currentLine.takeIf { it >= 0 }
+      recorder.record(
+        object : CialloRecordedStep {
+          override val line: Int? get() = sourceLine
+
+          override fun replay(replay: CialloCallContext): CialloValue {
+            val result = wrap(invokeRaw(replay, receiver, positionalValues, namedValues, overload))
+            recorded.resolved = result
+            val continuations = recorded.continuations.toList()
+            if (continuations.isEmpty()) return result
+            lateinit var runChain: (Int, CialloValue) -> Unit
+            runChain = { index, value ->
+              if (index < continuations.size) {
+                val block = continuations[index]
+                val blockResult =
+                  CialloInterpreter(replay.environment, replay.interpreter.globalScope)
+                    .executeBlock(block.block, mapOf("it" to value))
+                val nested = blockResult.hostValue as? CialloThenable
+                if (nested != null) {
+                  nested.cialloThen { resolved -> runChain(index + 1, wrap(resolved)) }
+                } else {
+                  runChain(index + 1, blockResult)
+                }
+              }
+            }
+            val thenable = result.hostValue as? CialloThenable
+            if (thenable != null) {
+              thenable.cialloThen { resolved -> runChain(0, wrap(resolved)) }
+            } else {
+              runChain(0, result)
+            }
+            return result
+          }
+        }
+      )
+      return recorded
     }
     return wrap(invokeRaw(context, receiver, positionalValues, namedValues, overload))
   }
@@ -381,7 +600,7 @@ class CialloPendingAction(
   ): CialloValue {
     val receiver = position.invokeRaw(context, null, args)
     val selected = group.select(context, positional, named.keys)
-    return group.call(context, receiver, positional, named, selected)
+    return group.callMember(context, receiver, positional, named, selected)
   }
 }
 
@@ -479,6 +698,35 @@ class CialloHostBinder(
   /** Member tables are frozen after [install], so wrapping per frame allocates no tables. */
   private val frozenTables = linkedMapOf<Class<*>, CialloMembers>()
 
+  /**
+   * Members of a host result that finishes later: `then { ... }`.
+   *
+   * Built per binder so the resolved value can be wrapped with this binder's aliases (a Ponder
+   * `Building` keeps its host member table and becomes `@it` in Ciallo).
+   */
+  private val thenableMembers: CialloMembers by lazy {
+    memberTable {
+      method("then") { context, value, args ->
+        val block =
+          args.lastOrNull() as? CialloBlockValue
+            ?: throw CialloRuntimeException("then expects a block")
+        val thenable = value.hostValue as? CialloThenable
+          ?: throw CialloRuntimeException("then needs a value that finishes later")
+        CialloChainedPromise(context, ::wrap, thenable, block)
+      }
+    }
+  }
+
+  /** Extra member table merged after the generated members of a host type (`Element` queries). */
+  private val extraMembers = linkedMapOf<Class<*>, CialloMembers>()
+
+  /** Registers [members] as a fallback member surface for [type] before [install]. */
+  fun includeMembers(type: Class<*>, members: CialloMembers) {
+    alias(type)
+    extraMembers[type] = members
+  }
+
+
   fun wrap(value: Any?): CialloValue {
     if (value == null) return CialloNil.INSTANCE
     if (value is CialloValue) return value
@@ -486,6 +734,15 @@ class CialloHostBinder(
     if (alias != null) {
       val table = frozenTables[alias.key] ?: tables.getValue(alias.key).build()
       return CialloHostValue(value, alias.value, table)
+    }
+    if (value is CialloThenable) return CialloHostValue(value, "Thenable", thenableMembers)
+    // `Element?` results (ui/screenHit) wrap with the element query members. The binder's own
+    // members (click/highlight/...) shadow the query ones when both are present.
+    if (value is arc.scene.Element) {
+      val table = frozenTables[arc.scene.Element::class.java]
+        ?: tables[arc.scene.Element::class.java]?.build()
+        ?: peroxicore.scene.CialloElementQueries.members
+      return CialloHostValue(value, "Element", table)
     }
     return CialloHostValues.of(value)
   }
@@ -572,11 +829,12 @@ class CialloHostBinder(
 
   /** Publishes every registered free function; member tables travel with wrapped values. */
   fun install() {
-    tables.forEach { (type, builder) -> frozenTables[type] = builder.build() }
     functions.forEach { (name, group) ->
       if (name in skipped) return@forEach
       target.native(name) { context, args -> group.invoke(context, null, args) }
     }
+    // Register member handlers on the builders before freezing them: building first and adding
+    // methods afterwards left every frozen table empty.
     members.forEach { (type, groups) ->
       val table = tables.getValue(type)
       groups.forEach { (name, group) ->
@@ -589,6 +847,26 @@ class CialloHostBinder(
         }
       }
     }
+    tables.forEach { (type, builder) ->
+      val base = builder.build()
+      val extra = extraMembers[type]
+      frozenTables[type] = if (extra != null) CompositeMembers(base, extra) else base
+    }
+  }
+
+  private class CompositeMembers(
+    private val primary: CialloMembers,
+    private val extra: CialloMembers,
+  ) : CialloMembers {
+    override fun member(context: CialloCallContext, value: CialloValue, name: String): CialloValue? =
+      primary.member(context, value, name) ?: extra.member(context, value, name)
+
+    override fun call(
+      context: CialloCallContext,
+      value: CialloValue,
+      name: String,
+      args: List<CialloValue>,
+    ): CialloValue? = primary.call(context, value, name, args) ?: extra.call(context, value, name, args)
   }
 
   /**
@@ -646,6 +924,7 @@ class CialloHostBinder(
     )
   }
 }
+
 
 /** Wraps plain returns; host objects fall back to an opaque [CialloHostValue]. */
 object CialloHostValues {

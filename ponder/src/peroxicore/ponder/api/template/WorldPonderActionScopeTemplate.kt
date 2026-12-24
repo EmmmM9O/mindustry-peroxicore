@@ -28,6 +28,42 @@ import peroxicore.ponder.scene.*
 import peroxicore.ponder.ui.*
 import peroxicore.scene.*
 
+/** Returns the building at [point], realizing a pending plan or finishing a construction first. */
+fun ensurePonderBuilding(
+  tiles: Tiles,
+  builder: mindustry.gen.Unit?,
+  team: Team,
+  point: Point2,
+): Building? {
+  val x = point.x
+  val y = point.y
+  val tile = tiles.get(x, y) ?: return null
+  val current = tile.build
+  if (current is ConstructBlock.ConstructBuild) {
+    ConstructBlock.constructed(
+      tile,
+      current.current,
+      builder,
+      current.rotation.toByte(),
+      team,
+      current.lastConfig,
+    )
+    return tile.build
+  }
+  if (current != null) return current
+  var found: BuildPlan? = null
+  builder?.plans?.each { candidate ->
+    if (found == null && candidate != null && !candidate.breaking && candidate.x == x && candidate.y == y) {
+      found = candidate
+    }
+  }
+  val plan = found ?: return null
+  val block = plan.block ?: return null
+  builder?.plans?.remove(plan, true)
+  ConstructBlock.constructed(tile, block, builder, plan.rotation.toByte(), team, plan.config)
+  return tile.build
+}
+
 @ApiTemplate(
   targetPackage = "peroxicore.ponder.api.dsl",
   name = "WorldPonderActionScopeApi",
@@ -166,7 +202,23 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   /** Applies a building configuration captured by the recorder. */
   @ToAction
   fun Point.configure(value: Any?) {
-    tiles.get(x, y)?.build?.configure(value)
+    ensurePonderBuilding(tiles, builder, team, this)?.configure(value)
+  }
+
+  /** Changes the config of a pending plan at this position (recorded from plan configuration). */
+  @ToAction
+  fun Point.configurePlan(value: Any?) {
+    builder?.plans?.each { plan ->
+      if (plan != null && plan.x == x && plan.y == y) {
+        plan.config = value
+      }
+    }
+  }
+
+  /** Cancels a pending plan at this position. */
+  @ToAction
+  fun Point.cancelPlan() {
+    removePlansAt(builder, x, y)
   }
 
   fun text(newText: String): String =
@@ -269,19 +321,13 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     rotation: Int = 0,
     config: Any? = null,
   ) {
-    if (input.validPlace(x, y, block, rotation)) {
-      builder?.also {
-        it.plans.add(
-          BuildPlan(
-            x,
-            y,
-            rotation,
-            block,
-            config ?: block.nextConfig()
-          )
-        )
-      }
-    }
+    // Player-shaped plan: queue a real BuildPlan for the builder unit. While it waits, Ponder's
+    // builder must not run its own logic (infinite resources would finish it in one frame); the
+    // next `build` at this position animates the construction slowly like build() does.
+    val unit = builder ?: return
+    removePlansAt(unit, x, y)
+    unit.plans.add(BuildPlan(x, y, rotation, block, config ?: block.nextConfig()))
+    PonderCore.animatedPlanCount++
   }
 
   @ToAction
@@ -322,7 +368,12 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   ): Promise<Self, Building?> {
     val promise = Promise<Self, Building?>()
     val teamv = team ?: this@WorldPonderActionScopeTemplate.team
-    Build.beginPlace(builder, block, teamv, x, y, rotation, config)
+    // A recorded scene places a plan first and builds it at a later keyframe: drop that plan so
+    // the builder unit does not construct it in the same tick (infinite resources) and only the
+    // animated task below advances the ConstructBuild.
+    val pendingConfig = removePlansAt(builder, x, y)
+    val effectiveConfig = config ?: pendingConfig
+    Build.beginPlace(builder, block, teamv, x, y, rotation, effectiveConfig)
     (tiles.get(x, y).build as? ConstructBlock.ConstructBuild)?.let { target ->
       if (jump) {
         ConstructBlock.constructed(
@@ -331,7 +382,7 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
           builder,
           rotation.toByte(),
           teamv,
-          config
+          effectiveConfig
         )
         promise.resolve(this@WorldPonderActionScopeTemplate as Self, tiles.get(x, y).build)
       } else {
@@ -346,7 +397,7 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
               builder,
               rotation.toByte(),
               teamv,
-              config
+              effectiveConfig
             )
           }
           promise.resolve(this@WorldPonderActionScopeTemplate as Self, tiles.get(x, y).build)
@@ -426,7 +477,7 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
 
   @ToAction
   fun Point.showConfig(): Table =
-    input.showConfig(tiles.get(x, y).build)
+    ensurePonderBuilding(tiles, builder, team, this)?.let { input.showConfig(it) } ?: Table()
 
   fun Building.showConfig() {
     input.showConfig(this)
@@ -471,32 +522,134 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   /** 对话框里名为 [name] 的控件，见 [PonderCore.findUi]。 */
   fun ui(name: String): Element? = PonderCore.findUi(name)
 
-  /** 把自己闪一下；纯视觉，跳到标记的快速播放阶段不触发。 */
+  /**
+   * 场景舞台坐标 ([x], [y]) 处最上层的控件。
+   *
+   * 录制器用它重放无名控件的点击（如建筑配置表里的图标按钮）。
+   */
+  fun screenHit(x: Float, y: Float): Element? = Core.scene?.hit(x, y, true)
+
+  /**
+   * 在当前打开的建筑配置面板里点击局部坐标 ([x], [y])。
+   *
+   * 录制器把配置面板里的点击记成面板局部坐标，回放时不受窗口缩放/布局影响。返回 Unit，因此
+   * 在录制期被记录成回放步骤而不是立即执行。
+   */
+  fun clickConfig(x: Float, y: Float) {
+    input.configElement()?.let { (Core.scene as? POCScene)?.highlight(it) }
+    input.clickConfig(x, y)
+  }
+
+  /** Clicks the named Ponder dialog control (`timeline` / `next` / ...) at replay time. */
+  fun clickUi(name: String) {
+    val element = PonderCore.findUi(name) ?: return
+    (Core.scene as? POCScene)?.highlight(element)
+    ElementInteraction.click(element)
+  }
+
+  /** Clicks the topmost scene element at stage coordinates (unnamed config buttons) at replay time. */
+  fun clickScreen(x: Float, y: Float) {
+    val element = Core.scene?.hit(x, y, true) ?: return
+    (Core.scene as? POCScene)?.highlight(element)
+    val local = element.stageToLocalCoordinates(Tmp.v2.set(x, y))
+    ElementInteraction.clickAt(element, local.x, local.y)
+  }
+
+  /**
+   * The building config table that is currently shown.
+   *
+   * Scripts chain structural clicks through it: `config() child(5) child(5) click()`.
+   */
+  fun config(): Element? = input.configElement()
+
+  /**
+   * The topmost dialog currently shown (the Ponder dialog, a building dialog, ...).
+   *
+   * Lets a script highlight or click controls inside a dialog without naming them by
+   * coordinates: `dialog() find("ok") click()`.
+   */
+  fun dialog(): Element? = PonderCore.activeDialog()
+
+  /**
+   * 把自己闪一下并返回一个 Promise；高亮播完后 Promise 才 resolve。
+   *
+   * 跳到标记的快速播放阶段不触发高亮，直接 resolve。配合 `then { }` 可以让后续操作排在高亮
+   * 之后：`ui("ok") highlight() then { ... }`。
+   */
   @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f"])
   fun Element.highlight(
     color: Color = Pal.accent,
     hold: Float = 0.12f,
     fade: Float = 0.9f,
-  ) {
-    if (jump) return
-    (Core.scene as? POCScene)?.highlight(this, color, hold, fade)
+  ): Promise<Self, Element> {
+    val promise = Promise<Self, Element>()
+    if (jump) {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+      return promise
+    }
+    val finish = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+    }
+    val scene = Core.scene as? POCScene
+    if (scene == null) {
+      finish()
+    } else {
+      scene.highlight(this, color, hold, fade, onFinish = finish)
+    }
+    return promise
   }
 
-  /** 在自己的中心模拟一次点击。 */
+  /**
+   * 在自己的中心模拟一次点击：先高亮，等高亮播完再真正触发点击。
+   *
+   * 返回 Promise，点击完成后 resolve；`then { }` 可以接在点击之后执行。
+   */
   @ToAction
-  fun Element.click() {
-    if (jump) return
-    ElementInteraction.click(this)
+  fun Element.click(): Promise<Self, Unit> {
+    val promise = Promise<Self, Unit>()
+    if (jump) {
+      ElementInteraction.click(this)
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+      return promise
+    }
+    val finish = {
+      ElementInteraction.click(this)
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+    }
+    val scene = Core.scene as? POCScene
+    if (scene == null) {
+      finish()
+    } else {
+      scene.highlight(this, onFinish = finish)
+    }
+    return promise
   }
 
-  /** 在自己的局部坐标 ([x], [y]) 处模拟一次点击（时间轴刻度、长条上的分区等）。 */
+  /**
+   * 在自己的局部坐标 ([x], [y]) 处模拟一次点击：同样先高亮、播完再点击。
+   */
   @ToAction(defaults = ["0f", "0f"])
   fun Element.clickAt(
     x: Float = 0f,
     y: Float = 0f,
-  ) {
-    if (jump) return
-    ElementInteraction.clickAt(this, x, y)
+  ): Promise<Self, Unit> {
+    val promise = Promise<Self, Unit>()
+    if (jump) {
+      ElementInteraction.clickAt(this, x, y)
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+      return promise
+    }
+    val finish = {
+      ElementInteraction.clickAt(this, x, y)
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+    }
+    val scene = Core.scene as? POCScene
+    if (scene == null) {
+      finish()
+    } else {
+      scene.highlight(this, onFinish = finish)
+    }
+    return promise
   }
 
   /**
@@ -524,4 +677,26 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     if (jump) return
     ElementInteraction.slide(this, percent, steps)
   }
+}
+
+
+/**
+ * Removes pending BuildPlans at ([x], [y]) and updates [PonderCore.animatedPlanCount].
+ *
+ * Returns the removed plan's config (if any) so `build` can inherit the config a recorded
+ * `configurePlan` set on the plan before it is built.
+ */
+private fun removePlansAt(
+  builder: mindustry.gen.Unit?,
+  x: Int,
+  y: Int,
+): Any? {
+  val unit = builder ?: return null
+  val matches = unit.plans.toList().filter { it != null && it.x == x && it.y == y }
+  val config = matches.lastOrNull()?.config
+  matches.forEach { unit.plans.remove(it, true) }
+  if (matches.isNotEmpty()) {
+    PonderCore.animatedPlanCount = (PonderCore.animatedPlanCount - matches.size).coerceAtLeast(0)
+  }
+  return config
 }

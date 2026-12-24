@@ -146,6 +146,8 @@ object CialloPonder {
       "click" to "ui(\"next\").click()",
       "highlight" to "ui(\"next\").highlight()",
       "slideTo" to "ui(\"speed\").slideTo(0.5)",
+      "config" to "config child 5 child 5 click()",
+      "dialog" to "dialog child 5 click()",
     )
 
   /**

@@ -78,6 +78,15 @@ open class PMobileDialog @JvmOverloads constructor(
   /** 缩放时允许的最小高度。 */
   var minDialogHeight = Scl.scl(120f)
 
+  /**
+   * A dialog laid out from its content would otherwise report its children's minimum size and the
+   * parent Table can stretch it back after a shrink, making the frame disagree with the handled
+   * bounds. Floating windows are sized by [width]/[height] alone.
+   */
+  override fun getMinWidth(): Float = 0f
+
+  override fun getMinHeight(): Float = 0f
+
   /** 标题栏按钮边长，未缩放单位。 */
   var headerButtonSize = 51f
 

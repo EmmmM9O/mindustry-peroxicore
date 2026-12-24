@@ -107,7 +107,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   override var camControl by input::camControl
   override val ratio
     get() = tiles.width.toFloat() / tiles.height
-  override var isBuilding by input::camControl
+  override var isBuilding by input::isBuilding
   val view
     get() = ponder.image
 
@@ -120,13 +120,85 @@ object PonderCore : ApplicationListener, TimelineContext {
     get() = this::ponder.isInitialized && ponder.display
 
   /**
+   * 回调正在执行的场景脚本行（0-based），结束/停止时为 `null`。
+   *
+   * 由 [peroxicore.ponder.api.ciallo.CialloSceneScope] 在回放语句时触发，供
+   * [peroxicore.ponder.ui.CialloSceneEditor] 实时高亮。
+   */
+  private val executionLineListeners = mutableListOf<(Int?) -> Unit>()
+
+  /** Registers a listener for the line the running scene script is currently executing. */
+  fun addExecutionLineListener(listener: (Int?) -> Unit) {
+    executionLineListeners.add(listener)
+  }
+
+  /**
+   * Number of plans currently animating their construction.
+   *
+   * While positive, the Ponder builder unit must not run its own build logic: `plan()` drives the
+   * ConstructBuild progress itself so the recorded scene builds slowly like `build()` does.
+   */
+  var animatedPlanCount: Int = 0
+
+  /**
+   * The topmost dialog currently relevant to a scene script.
+   *
+   * Dialogs embedded in the Ponder world win (logic/message/color-picker dialogs opened by a
+   * building), so `dialog child 5 click()` reaches the live building dialog rather than a floating
+   * editor window that happens to be on top of the screen.
+   */
+  fun activeDialog(): Element? {
+    if (this::ponder.isInitialized) {
+      val children = ponder.world.children
+      for (i in children.size - 1 downTo 0) {
+        val child = children[i]
+        if (child is arc.scene.ui.Dialog && child.visible) return child
+      }
+    }
+    val root = Core.scene?.root ?: return null
+    val children = root.children
+    for (i in children.size - 1 downTo 0) {
+      val child = children[i]
+      if (child !is arc.scene.ui.Dialog || !child.visible) continue
+      if (this::ponder.isInitialized && child === ponder) continue
+      // Floating non-modal windows (editors, record tools) are not scene dialogs.
+      if (!child.isModal) continue
+      return child
+    }
+    return null
+  }
+
+  /** Notifies every execution-line listener; `null` means the scene stopped/idled. */
+  fun notifyExecutionLine(line: Int?) {
+    for (listener in executionLineListeners.toList()) listener(line)
+  }
+
+  /**
    * 当前对话框里名为 [name] 的元素；对话框还没创建、或找不到时返回 null。
    *
    * 名字来自 `PonderDialog` 给控件设置的 `name`（`timeline` / `previous` / `next` /
    * `restart` / `info` / `exit`），供脚本按名字高亮、点击、拖动。
    */
-  fun findUi(name: String): Element? =
-    if(this::ponder.isInitialized) ponder.find(name) else null
+  fun findUi(name: String): Element? {
+    if(this::ponder.isInitialized){
+      (ponder.find(name) as? Element)?.let { return it }
+    }
+    return Core.scene?.find(name) as? Element
+  }
+
+  /**
+   * When the Ponder window is showing, full-screen modal dialogs opened while running inside the
+   * Ponder environment (the logic editor, message editor, color picker, ...) are hosted inside the
+   * Ponder world instead of the scene root.
+   */
+  private fun interceptDialog(actor: Element): Boolean {
+    if (actor !is arc.scene.ui.Dialog) return false
+    if (!displaying || !ponderEnv) return false
+    // Only full-screen modal dialogs (logic editor, message editor, color picker) are absorbed
+    // into the Ponder world; floating non-modal windows stay independent.
+    if (!actor.isModal) return false
+    return ponder.embedDialog(actor)
+  }
 
   fun hovered(): Displayable? = input.hovered()
 
@@ -193,6 +265,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   fun beginScene(scene: PonderScene) {
     currentTick = 0f
     speed = 1f
+    notifyExecutionLine(null)
     scene.timeline.create()
     begin()
     Draw.flush()
@@ -202,6 +275,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     renderer.beforeWorld()
     input.beforeWorld()
     Vars.world.isGenerating = true
+    animatedPlanCount = 0
     scene.timeline.init()
     Vars.world.isGenerating = false
     for (build in PonderGroups.build) {
@@ -238,12 +312,14 @@ object PonderCore : ApplicationListener, TimelineContext {
     PonderGroups.clear()
     currentTick = 0f
     sceneEnd = true
+    notifyExecutionLine(null)
   }
 
   fun setup() {
     input.setup()
     renderer.setup()
     PonderGroups.setup()
+    (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
   }
 
   fun initPonder() {
@@ -253,6 +329,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     ponder = PonderDialog()
     PonderRegistry.load()
     ui.load()
+    (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
     Events.fire(PonderTrigger.load)
     Time.run(1f) {
 //      PonderRegistry.show(Blocks.electrolyzer)

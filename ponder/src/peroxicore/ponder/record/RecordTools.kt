@@ -152,6 +152,14 @@ class RecordTools : FloatingTable() {
               save(exporter)
             }
             .size(140f, 52f)
+          if (exporter.extension == "ciallo") {
+            row
+              .button("编辑", Icon.edit, Styles.flatt) {
+                hide()
+                sceneEditor.openScript(exporter.build())
+              }
+              .size(140f, 52f)
+          }
         }
         cont.row()
       }
