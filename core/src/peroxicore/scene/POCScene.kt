@@ -131,6 +131,7 @@ class POCScene : Scene{
   private val hooks = Seq<SceneHook>()
   private val touchObservers = Seq<SceneTouchObserver>()
   private val highlights = Seq<ElementHighlight>()
+  private val keepOnTop = Seq<Element>()
 
   /**
    * 添加元素前的拦截器。返回 true 表示已处理（例如 Ponder 把全屏 Dialog 收进自己的 world）。
@@ -186,6 +187,22 @@ class POCScene : Scene{
 
   /** 移除触摸观察者。 */
   fun removeTouchObserver(observer: SceneTouchObserver): Boolean = touchObservers.remove(observer, true)
+
+  /**
+   * Keeps [element] as the topmost actor of the scene every frame.
+   *
+   * Dialogs and floating windows call `toFront()` when clicked or shown; without this a debug
+   * panel could be covered by them.
+   */
+  fun addKeepOnTop(element: Element){
+    if(keepOnTop.any { it === element }) return
+    keepOnTop.add(element)
+  }
+
+  /** Stops keeping [element] on top. */
+  fun removeKeepOnTop(element: Element){
+    keepOnTop.remove(element, true)
+  }
 
   /**
    * 给 [element] 加一次提醒式高亮：立即亮起，保持 [hold] 秒后在 [fade] 秒内淡出。
@@ -457,6 +474,11 @@ class POCScene : Scene{
 
     root.act(delta)
     updateHighlights(delta)
+    for(i in 0 until keepOnTop.size){
+      val element = keepOnTop[i]
+      val parent = element.parent ?: continue
+      if(element.visible && parent.children.size > 0 && parent.children.peek() !== element) element.toFront()
+    }
   }
 
   override fun find(name: String): Element?{

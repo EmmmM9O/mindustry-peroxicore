@@ -48,6 +48,9 @@ class CialloEditorCompleter @JvmOverloads constructor(
   override fun complete(text: String, cursor: Int): List<CodeCompletion> {
     val caret = cursor.coerceIn(0, text.length)
 
+    // Inside `import "<partial>` offer every registered module name.
+    if (isInsideImportString(text, caret)) return completeModuleImports(text, caret)
+
     // A member position is decided by what precedes the caret, not by an identifier run: after
     // `at(1, 3).` the run is empty, yet the caret is still in a member context.
     val memberContext = memberReceiver(text, caret)
@@ -166,6 +169,48 @@ class CialloEditorCompleter @JvmOverloads constructor(
    * often sits below the line being typed, and offering it is more useful than hiding it. This is
    * completion, not validation — the interpreter still runs top to bottom.
    */
+  /**
+   * True when [caret] sits inside the quoted string of an `import "..."` statement.
+   *
+   * The editor never runs the script, so the module list comes straight from
+   * [CialloEnvironment.modules]; inserting a completion replaces the partial name between the
+   * quotes.
+   */
+  private fun isInsideImportString(text: String, caret: Int): Boolean {
+    if (caret == 0) return false
+    val lineStart = text.lastIndexOf('\n', caret - 1).let { if (it < 0) 0 else it + 1 }
+    val prefix = text.substring(lineStart, caret)
+    if (!prefix.trimStart().startsWith("import")) return false
+    val open = prefix.indexOf('"')
+    if (open < 0) return false
+    val close = prefix.indexOf('"', open + 1)
+    return close < 0 || close > caret
+  }
+
+  private fun completeModuleImports(text: String, caret: Int): List<CodeCompletion> {
+    val lineStart =
+      if (caret == 0) 0
+      else text.lastIndexOf('\n', caret - 1).let { if (it < 0) 0 else it + 1 }
+    val start = text.indexOf('"', lineStart).let { if (it < 0) caret else it + 1 }
+    val partial = text.substring(start.coerceAtMost(caret), caret)
+    val endsAtQuote = caret < text.length && text[caret] == '"'
+    val replaceEnd = if (endsAtQuote) caret + 1 else caret
+    return environment.modules.keys
+      .filter { it.startsWith(partial) }
+      .sorted()
+      .map {
+        CodeCompletion(
+          text = it,
+          replaceStart = start,
+          replaceEnd = replaceEnd,
+          detail = "module",
+          label = it,
+          kind = CodeCompletionKind.MODULE,
+          preselect = it == partial || environment.modules.keys.size == 1,
+        )
+      }
+  }
+
   private fun declaredVariables(source: String): Map<String, CialloStaticType> {
     val names = LinkedHashMap<String, CialloStaticType>()
     var index = 0

@@ -39,6 +39,14 @@ class CialloInterpreter(
   var currentLine: Int = -1
     private set
 
+  /**
+   * The coroutine currently executing this interpreter's statements, if any.
+   *
+   * Suspending builtins (`await`, `runEach`) consult it; [CialloCoroutine.step] sets it while a
+   * block runs and restores the previous value afterwards.
+   */
+  var coroutine: CialloCoroutine? = null
+
   val operations: CialloOperations get() = environment.operations
 
   private val variableOps = setOf("local", "mount", "set")
@@ -73,7 +81,37 @@ class CialloInterpreter(
     return result
   }
 
-  override fun visitStatement(ctx: CialloParser.StatementContext): CialloValue {
+  fun visitStatement(ctx: CialloParser.StatementContext): CialloValue =
+    when (ctx) {
+      is CialloParser.ImportStatementContext -> visitImportStatement(ctx)
+      is CialloParser.ExpressionStatementContext -> visitExpressionStatement(ctx)
+      else -> CialloNil.INSTANCE
+    }
+
+  /** Runs one [statement] with [scope] as the current scope, restoring the previous one afterwards. */
+  fun executeStatement(ctx: CialloParser.StatementContext, scope: CialloScope): CialloValue {
+    val previous = currentScope
+    currentScope = scope
+    return try {
+      visitStatement(ctx)
+    } finally {
+      currentScope = previous
+    }
+  }
+
+  override fun visitImportStatement(ctx: CialloParser.ImportStatementContext): CialloValue {
+    val raw = ctx.STRING()?.symbol?.text ?: return CialloNil.INSTANCE
+    val name = raw.substring(1, raw.length - 1)
+    val module =
+      environment.resolveModule(name)
+        ?: throw CialloRuntimeException("unknown module '$name'", lineOf(ctx), columnOf(ctx))
+    for ((field, value) in module.values) {
+      currentScope.defineLocal(field, value)
+    }
+    return CialloNil.INSTANCE
+  }
+
+  override fun visitExpressionStatement(ctx: CialloParser.ExpressionStatementContext): CialloValue {
     val expression = ctx.expression()
     currentLine = ((expression.start?.line ?: 1) - 1).coerceAtLeast(0)
     environment.lineListener?.invoke(currentLine)
@@ -679,7 +717,7 @@ class CialloInterpreter(
     parser.removeErrorListeners()
     parser.addErrorListener(CialloErrorListener)
     val program = parser.program()
-    val statement = program.statement().firstOrNull()
+    val statement = program.statement().firstOrNull() as? CialloParser.ExpressionStatementContext
       ?: throw CialloRuntimeException("empty string interpolation", lineOf(ctx), columnOf(ctx))
     return statement.expression()
   }

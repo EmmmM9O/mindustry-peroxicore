@@ -59,7 +59,7 @@ internal class CialloHighlighter(
       CialloLexer.Tokens.LINE_COMMENT, CialloLexer.Tokens.BLOCK_COMMENT -> comments
       CialloLexer.Tokens.STRING, CialloLexer.Tokens.LONG_STRING -> strings
       CialloLexer.Tokens.INT, CialloLexer.Tokens.NUM_SUFFIX -> numbers
-      CialloLexer.Tokens.NULL, CialloLexer.Tokens.TRUE, CialloLexer.Tokens.FALSE -> keywords
+      CialloLexer.Tokens.IMPORT, CialloLexer.Tokens.NULL, CialloLexer.Tokens.TRUE, CialloLexer.Tokens.FALSE -> keywords
       CialloLexer.Tokens.IDENTIFIER ->
         when {
           symbol -> symbols
@@ -85,7 +85,7 @@ internal class CialloHighlighter(
   private object SilentErrorListener : BaseErrorListener()
 
   private companion object {
-    private val keywordNames = setOf("local", "mount", "set", "null", "true", "false")
+    private val keywordNames = setOf("import", "local", "mount", "set", "null", "true", "false")
 
     private val comments = AttributedStyle.DEFAULT.foreground(AttributedStyle.GREEN).faint()
     private val strings = AttributedStyle.DEFAULT.foreground(AttributedStyle.GREEN)

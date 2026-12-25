@@ -120,6 +120,8 @@ class CialloSceneScope(
    * "already defined" on the second pass.
    */
   fun beginRound() {
+    cancelScripts()
+    PonderCore.clearUiInteractions()
     // `isolated()` is a nested *global* scope: `mount` writes here instead of the parent, so
     // replacing it drops every variable the previous round mounted while still seeing scene-level
     // mounts (`@x mount null` at top level) through the parent chain.
@@ -148,8 +150,19 @@ class CialloSceneScope(
     registerTimelineFunctions()
     // Structural UI queries: `config child 5 child 5 click()` and `dialog child 2 click()` walk
     // the live UI at replay time instead of capturing a concrete element.
-    natives.value("config", elementQuery({ peroxicore.ponder.PonderCore.input.configElement() }, binder))
-    natives.value("dialog", elementQuery({ peroxicore.ponder.PonderCore.activeDialog() }, binder))
+    val clickIntercept: (CialloElementQuery, Float?, Float?) -> Boolean = { query, x, y ->
+      val element = query.resolve()
+      if (element != null) PonderCore.clickUiElement(element, x, y)
+      true
+    }
+    natives.value(
+      "config",
+      elementQuery({ peroxicore.ponder.PonderCore.input.configElement() }, binder, clickIntercept),
+    )
+    natives.value(
+      "dialog",
+      elementQuery({ peroxicore.ponder.PonderCore.activeDialog() }, binder, clickIntercept),
+    )
     // Publish the scene's surface so an editor completing against this environment offers
     // `build`/`at`/`frame`/`world` with signatures, even though the binder wrote into a block
     // scope that the environment's global scope cannot enumerate. Several scenes share one
@@ -209,25 +222,66 @@ class CialloSceneScope(
     }
   }
 
+  /** Script blocks currently suspended on `await` / `runEach` / per-update scheduling. */
+  private val scripts = mutableListOf<CialloCoroutine>()
+
+  /** Drops every suspended script, e.g. when a round restarts or the scene ends. */
+  internal fun cancelScripts() {
+    for (script in scripts) script.cancel()
+    scripts.clear()
+  }
+
   /**
-   * Runs a `world { }` or `frame { }` body in live mode: actions execute instead
-   * of being recorded, because the timeline now drives the scene.
-   *
-   * A script error is logged instead of propagating: a broken first frame must not
-   * take down the whole Ponder dialog (the error would surface inside
-   * [peroxicore.ponder.PonderCore.update], every frame).
+   * Runs one statement of [script] against the live surface; a failure is logged and the script
+   * is dropped, so a broken frame never takes down the Ponder dialog.
    */
-  internal fun replay(action: CialloBlockValue) {
+  private fun stepScript(script: CialloCoroutine, clock: Float, drain: Boolean = false) {
     val previousRecorder = binder.recorder
     binder.recorder = null
     environment.lineListener = lineListener
     try {
-      environment.runInScope(action, natives, globalScope = currentRoundScope())
+      script.step(clock, drain)
     } catch (error: Throwable) {
       report(error)
+      script.cancel()
     } finally {
       binder.recorder = previousRecorder
     }
+  }
+
+  /** Advances every scheduled script for the scene clock; called once per timeline update. */
+  internal fun updateScripts(clock: Float, drain: Boolean = false) {
+    if (scripts.isEmpty()) return
+    for (script in scripts.toList()) {
+      if (!script.finished) stepScript(script, clock, drain)
+    }
+    scripts.removeAll { it.finished }
+  }
+
+  /** Builds a coroutine for [block], running in its closure with the scene surface visible. */
+  private fun coroutineFor(block: CialloBlockValue, perTick: Boolean): CialloCoroutine {
+    val globalScope = currentRoundScope()
+    val interpreter = CialloInterpreter(environment, globalScope)
+    val scope = block.block.closure.child(CialloNativesBacking(natives))
+    return CialloCoroutine(interpreter, block.block, scope, perTick)
+  }
+
+  /**
+   * Runs a `world { }` body (or any setup block) to completion immediately.
+   *
+   * Awaits are skipped: the world setup is not part of the animated timeline.
+   */
+  internal fun runSync(action: CialloBlockValue) {
+    val coroutine = coroutineFor(action, perTick = false)
+    stepScript(coroutine, PonderCore.currentTick, drain = true)
+  }
+
+  /**
+   * Schedules a `frame { }` body so its statements run one per timeline update
+   * (and `await`/`runEach` suspend without blocking).
+   */
+  internal fun replay(action: CialloBlockValue) {
+    scripts += coroutineFor(action, perTick = true)
   }
 
   /** Replays one recorded step against the live action surface. A failure is logged and skipped. */
@@ -332,6 +386,9 @@ class CialloSceneScope(
         "frame" to "frame(time: Float|Time) { ... }",
         "config" to "config child 5 child 5 click()",
         "dialog" to "dialog child 5 click()",
+        "delay" to "delay(5s) then { ... }",
+        "await" to "await 5s",
+        "runEach" to "runEach(1s) { ... }",
       )
 
   /** Builds the Ponder scene; requires `target` to have run. */
@@ -383,7 +440,7 @@ class CialloTimeline(
         // Every `init` is a fresh replay round (first show, restart, or a loop wrapping around),
         // so the mounts of the previous round are dropped before the world body runs again.
         scope.beginRound()
-        scope.worldBlock?.let { scope.replay(it) }
+        scope.worldBlock?.let { scope.runSync(it) }
         scope.steps.toList().forEach { scope.replay(it) }
       }
     }
@@ -414,16 +471,22 @@ class CialloTimeline(
   }
 
   override fun update() {
-    if (index >= marks.size) return
-    val mark = marks[index]
-    if (currentTick >= mark.tick) {
-      (mark as? CialloTimeMark)?.frame?.line?.let { scope.reportLine(it) }
-      mark.pass()
-      index++
+    if (index < marks.size) {
+      val mark = marks[index]
+      if (currentTick >= mark.tick) {
+        (mark as? CialloTimeMark)?.frame?.line?.let { scope.reportLine(it) }
+        mark.pass()
+        index++
+      }
     }
+    // One step per update: a `frame` body runs one statement now, the next on the next update,
+    // and `await`/`runEach` resume when the timeline clock reaches their deadline.
+    scope.updateScripts(currentTick, drain = PonderCore.jump)
   }
 
-  override fun end() {}
+  override fun end() {
+    scope.cancelScripts()
+  }
 }
 
 /** A keyframe that replays its script block against the live scene. */

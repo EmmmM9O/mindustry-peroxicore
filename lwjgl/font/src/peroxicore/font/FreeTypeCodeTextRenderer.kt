@@ -37,20 +37,39 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
 
   override val spaceWidth: Float by lazy { advanceOf(' ') * scale }
 
+  /** Shaped geometry of one line's text, independent of its colors. */
+  private class Shaped(
+    val text: String,
+    val glyphs: List<PFreeTypeFont.ShapedGlyph>,
+    val charIndices: IntArray,
+    val caret: FloatArray,
+  )
+
+  private val shapeCache = object : LinkedHashMap<String, Shaped>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Shaped>?): Boolean = size > 512
+  }
+
+  private fun shaped(text: String): Shaped =
+    shapeCache.getOrPut(text) {
+      val glyphs = font.shape(text, ligatures)
+      val charIndices = font.glyphCharIndices(text, glyphs)
+      val caret =
+        if (ligatures) font.caretPositions(text, font.shape(text, ligatures = false))
+        else font.caretPositions(text, glyphs)
+      Shaped(text, glyphs, charIndices, caret)
+    }
+
   private class Line(
     val text: String,
-    /** Glyphs actually drawn (ligatures on or off per [ligatures]). */
-    val glyphs: List<PFreeTypeFont.ShapedGlyph>,
-    /**
-     * Character boundary x offsets; `size == text.length + 1`.
-     *
-     * Always computed from a *separate* ligature-free shape, so `"->"` still yields two caret
-     * stops even when it is drawn as one ligature glyph.
-     */
-    val caretOffsets: FloatArray,
-    /** Packed color per shaped glyph, so a line draws in one batch. */
-    val glyphColors: FloatArray,
-  )
+    /** Packed color per character, from the token/override tables; handed to the glyph colors. */
+    val colors: FloatArray,
+  ) {
+    /** Lazily resolved shaped geometry (cached by text in the renderer). */
+    var shape: Shaped? = null
+
+    /** Packed color per shaped glyph, derived when [shape] is resolved. */
+    var glyphColors: FloatArray? = null
+  }
 
   private class Layout : SimpleCodeLayout() {
     var lines: List<Line> = emptyList()
@@ -71,35 +90,43 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
 
     out.lines =
       plain.map { line ->
-        val glyphs = font.shape(line, ligatures)
-        // Caret stops always come from a ligature-free shape: with ligatures on, one glyph covers
-        // several characters and a character-indexed table would collapse those stops.
-        val caret =
-          if (ligatures) font.caretPositions(line, font.shape(line, ligatures = false))
-          else font.caretPositions(line, glyphs)
-        val charIndices = font.glyphCharIndices(line, glyphs)
-
-        // Color each shaped glyph from the token covering its first source character; explicit
-        // per-character overrides (rainbow brackets) win over the token color.
-        val glyphColors = FloatArray(glyphs.size) { default }
-        for (g in glyphs.indices) {
-          val charIndex = globalAt + charIndices[g]
+        // Only color every character here — no HarfBuzz shaping. Shaping is by far the most
+        // expensive part of a keystroke on a long buffer and is only needed for the handful of
+        // visible lines (or the caret line) that request glyph geometry later.
+        val lineColors = FloatArray(line.length) { default }
+        for (i in line.indices) {
+          val charIndex = globalAt + i
           val override = overrides?.getOrNull(charIndex)
           if (override != null && !override.isNaN()) {
-            glyphColors[g] = override
+            lineColors[i] = override
             continue
           }
           while (tokenIndex < colors.size && colors[tokenIndex].end <= charIndex) tokenIndex++
           val token = colors.getOrNull(tokenIndex)
           if (token != null && charIndex >= token.start && charIndex < token.end) {
-            palette.colorOf(token.type)?.let { glyphColors[g] = it.toFloatBits() }
+            palette.colorOf(token.type)?.let { lineColors[i] = it.toFloatBits() }
           }
         }
-
         globalAt += line.length + 1 // skip the newline separator
-        Line(line, glyphs, caret, glyphColors)
+        Line(line, lineColors)
       }
     return out
+  }
+
+  /** Resolves the shaped glyphs and their colors of [line] on first use. */
+  private fun ensureGlyphs(line: Line) {
+    if (line.shape != null) return
+    val shape = shaped(line.text)
+    line.shape = shape
+    line.glyphColors =
+      FloatArray(shape.glyphs.size) { g ->
+        line.colors.getOrElse(shape.charIndices[g]) { Color.whiteFloatBits }
+      }
+  }
+
+  /** Resolves the caret stops of [line] on first use. */
+  private fun ensureCaret(line: Line) {
+    if (line.shape == null) line.shape = shaped(line.text)
   }
 
   override fun draw(layout: CodeLayout, x: Float, y: Float, firstLine: Int, lastLine: Int) {
@@ -112,9 +139,11 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
     var offsetY = 0f
     for (line in firstLine until lastLine.coerceAtMost(l.lines.size)) {
       val data = l.lines[line]
-      if (data.glyphs.isNotEmpty()) {
+      ensureGlyphs(data)
+      val glyphs = data.shape?.glyphs
+      if (!glyphs.isNullOrEmpty()) {
         font.draw(
-          data.glyphs,
+          glyphs,
           x,
           baseline - offsetY,
           Color.whiteFloatBits,
@@ -130,12 +159,15 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
 
   override fun caretX(layout: CodeLayout, line: Int, column: Int): Float {
     val data = (layout as Layout).lines.getOrNull(line) ?: return 0f
-    return data.caretOffsets[column.coerceIn(0, data.caretOffsets.size - 1)] * scale
+    ensureCaret(data)
+    val offsets = data.shape?.caret ?: return 0f
+    return offsets[column.coerceIn(0, offsets.size - 1)] * scale
   }
 
   override fun columnAtX(layout: CodeLayout, line: Int, x: Float): Int {
     val data = (layout as Layout).lines.getOrNull(line) ?: return 0
-    val offsets = data.caretOffsets
+    ensureCaret(data)
+    val offsets = data.shape?.caret ?: return 0
     val target = x / scale
     var best = 0
     var bestDistance = Float.MAX_VALUE
@@ -149,9 +181,16 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
     return best
   }
 
+  private val measureCache = object : LinkedHashMap<String, Float>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean = size > 256
+  }
+
   override fun measureText(text: String): Float {
     if (text.isEmpty()) return 0f
-    return font.width(font.shape(text, ligatures = true)) * scale
+    measureCache[text]?.let { return it }
+    val width = font.width(font.shape(text, ligatures = true)) * scale
+    measureCache[text] = width
+    return width
   }
 
   override fun drawText(text: String, x: Float, top: Float, color: Color) {

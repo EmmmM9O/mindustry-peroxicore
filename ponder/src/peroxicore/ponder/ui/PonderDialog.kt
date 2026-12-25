@@ -351,15 +351,18 @@ open class PonderDialog :
    * dialog. Returns false when the dialog cannot be embedded.
    */
   fun embedDialog(dialog: Dialog): Boolean {
-    if (dialog === this || dialogStates.containsKey(dialog)) return false
+    if (dialog === this) return false
     if (dialog.parent === world) return true
+    // A dialog may be shown again after having been embedded before (reused singletons such as
+    // `ui.logic`); keep its original style only once, then re-apply the embed.
     val state =
-      EmbeddedState(
-        dialog.style,
-        dialog.isCentered,
-        true,
-        dialog.fillParent,
-      )
+      dialogStates[dialog]
+        ?: EmbeddedState(
+          dialog.style,
+          dialog.isCentered,
+          true,
+          dialog.fillParent,
+        )
     dialogStates[dialog] = state
 
     // Do not paint the full-stage dimming backdrop over the Ponder UI; the world bounds are the
@@ -378,7 +381,7 @@ open class PonderDialog :
     dialog.setFillParent(false)
     dialog.setBounds(0f, 0f, max(world.width, 1f), max(world.height, 1f))
     world.addChild(dialog)
-    embedded.add(dialog)
+    if(!embedded.contains(dialog, true)) embedded.add(dialog)
     dialog.toFront()
     return true
   }
@@ -452,6 +455,7 @@ open class PonderDialog :
   var lastDisplay: Displayable? = null
 
   fun setup() {
+    PonderCore.ensureDialogInterceptor()
     PonderCore.input.onWorldRebuild()
     val current = PonderCore.scene
     if (current == null) {

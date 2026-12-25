@@ -148,6 +148,9 @@ object CialloPonder {
       "slideTo" to "ui(\"speed\").slideTo(0.5)",
       "config" to "config child 5 child 5 click()",
       "dialog" to "dialog child 5 click()",
+      "delay" to "delay(5s) then { ... }",
+      "await" to "await 5s",
+      "runEach" to "runEach(1s) { ... }",
     )
 
   /**

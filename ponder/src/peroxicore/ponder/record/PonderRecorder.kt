@@ -95,7 +95,7 @@ sealed class RecordedAction(open val x: Int, open val y: Int) {
 /** 一个关键帧：在 [tick] 时刻瞬间发生的一组改动。设置面板可以直接修改 [tick] 与 [icon]。 */
 data class PonderKeyframe(
   var tick: Float,
-  val actions: List<RecordedAction>,
+  val actions: MutableList<RecordedAction>,
   var icon: Drawable? = null,
 )
 
@@ -200,6 +200,29 @@ object PonderRecorder {
   /** Actions that happened while time was running (e.g. plans finished by the builder unit). */
   private val resumedActions = mutableListOf<RecordedAction>()
 
+  /**
+   * Continuous (unfrozen) recording: actions captured while game time runs are appended straight
+   * into [keyframes] at their recording tick, so a long session becomes a timed action stream.
+   */
+  private var continuousSession = false
+
+  /**
+   * 连续录制开关（工具栏按钮）：开启后框选完区域就按游戏时间实时记录操作，不用每次 pause/resume。
+   * 关闭时沿用原来的「冻结关键帧」流程。
+   */
+  var continuous = false
+    set(value) {
+      field = value
+      if (active && hasArea) applyContinuousMode(value)
+    }
+
+  /** 当前会话是否正以连续模式录制。 */
+  val continuousRecording: Boolean
+    get() = continuousSession
+
+  /** Plans already seen by the live (continuous) recorder, so only new plans become `PlanAdd`. */
+  private val livePlans = LinkedHashMap<BuildPlan, Any?>()
+
   /** Plans recorded in an earlier pass, waiting for the builder unit to finish them. */
   private val awaitingBuilds = LinkedHashMap<Long, PendingPlanBuild>()
 
@@ -218,7 +241,7 @@ object PonderRecorder {
   private val trackedDialogs = java.util.IdentityHashMap<arc.scene.Element, Boolean>()
 
   private val touchObserver = peroxicore.scene.SceneTouchObserver { target, stageX, stageY, _, _ ->
-    if (!active || !frozen || PonderCore.ponderEnv) return@SceneTouchObserver
+    if (!active || PonderCore.ponderEnv) return@SceneTouchObserver
     recordClick(target, stageX, stageY)
   }
 
@@ -253,6 +276,9 @@ object PonderRecorder {
   /** 已提交的关键帧，按录制顺序排列；设置面板可以直接修改。 */
   val keyframes = mutableListOf<PonderKeyframe>()
 
+  /** 所有关键帧按时刻排序后的视图（连续录制与手动调整时刻后都保持单调）。 */
+  fun orderedKeyframes(): List<PonderKeyframe> = keyframes.sortedBy { it.tick }
+
   /** 录制区域初始地图，`null` 表示尚未框选。 */
   var initial: RecordedMap? = null
     private set
@@ -272,7 +298,86 @@ object PonderRecorder {
     initialized = true
     Events.run(Trigger.update) { update() }
     Events.on(ConfigEvent::class.java) { event -> onConfig(event) }
+    Events.on(BlockBuildEndEvent::class.java) { event -> onBuildEnd(event) }
     installObserver()
+  }
+
+  /**
+   * Appends a live action at the current recording tick (quantised to a whole tick).
+   *
+   * Actions that land on the same tick share one keyframe, so a long continuous session becomes a
+   * sorted stream of timed keyframes instead of one giant instant keyframe.
+   */
+  private fun recordLive(action: RecordedAction) {
+    val tick = time.toInt().toFloat()
+    val existing = keyframes.firstOrNull { it.tick == tick }
+    if (existing != null) {
+      existing.actions.add(action)
+      return
+    }
+    keyframes += PonderKeyframe(tick, mutableListOf(action))
+    if (keyframes.size > 1 && keyframes[keyframes.lastIndex - 1].tick > tick) keyframes.sortBy { it.tick }
+  }
+
+  /** Records a UI action at the current tick: into the open pass when frozen, else live. */
+  private fun recordUi(action: RecordedAction) {
+    if (frozen) passUiActions += action else if (continuousSession) recordLive(action)
+  }
+
+  /** Records a world action at the current tick: into the open pass when frozen, else live. */
+  private fun recordWorld(action: RecordedAction) {
+    if (frozen) passActions += action else if (continuousSession) recordLive(action)
+  }
+
+  /**
+   * Rewrites a config value that refers to absolute world positions (power node links, logic
+   * links, ...) into the scene's local coordinates, so replaying it inside the Ponder world
+   * reaches the same local tile.
+   *
+   * An `Int` config on a block that declares an `Integer` config handler is a packed tile
+   * position; one that lands inside the selection area is shifted by the selection origin.
+   * Relative `Point2` values are already local and stay untouched.
+   */
+  private fun localizeConfig(block: Block?, value: Any?): Any? {
+    if (block == null || value == null) return value
+    return when {
+      value is Int && block.configurations.containsKey(Integer::class.java) -> {
+        val point = Point2.unpack(value)
+        if (inArea(point.x, point.y)) Point2.pack(point.x - x1, point.y - y1) else value
+      }
+      value is IntArray && block.configurations.containsKey(IntArray::class.java) -> {
+        IntArray(value.size) { index ->
+          val point = Point2.unpack(value[index])
+          if (inArea(point.x, point.y)) Point2.pack(point.x - x1, point.y - y1) else value[index]
+        }
+      }
+      else -> value
+    }
+  }
+
+  /** Blocks finished or broken by the local player while the game runs. */
+  private fun onBuildEnd(event: BlockBuildEndEvent) {
+    if (!active || frozen || PonderCore.ponderEnv) return
+    val player = Vars.player ?: return
+    if (event.team != player.team()) return
+    val tile = event.tile ?: return
+    val tx = tile.x.toInt()
+    val ty = tile.y.toInt()
+    if (!inArea(tx, ty)) return
+    if (event.breaking) {
+      recordWorld(RecordedAction.Remove(tx - x1, ty - y1))
+    } else {
+      val config = localizeConfig(tile.block(), event.config ?: tile.build?.config())
+      recordWorld(
+        RecordedAction.Place(
+          tx - x1,
+          ty - y1,
+          tile.block().name,
+          tile.build?.rotation ?: 0,
+          config,
+        )
+      )
+    }
   }
 
   private fun installObserver() {
@@ -289,7 +394,7 @@ object PonderRecorder {
     val configTable = peroxicore.ponder.input.configTableOf(Vars.control.input.config)
     if (configTable != null && target.isDescendantOf(configTable)) {
       val path = structuralPath(configTable, target)
-      passUiActions +=
+      recordUi(
         if (path != null && path.isNotEmpty()) {
           RecordedAction.Click(0, 0, root = "config", path = path)
         } else {
@@ -305,17 +410,18 @@ object PonderRecorder {
             localY = local.y,
           )
         }
+      )
       return
     }
     val activeDialog = trackedDialogOf(target)
     if (activeDialog != null) {
       val path = structuralPath(activeDialog, target)
       if (path != null && path.isNotEmpty()) {
-        passUiActions += RecordedAction.Click(0, 0, root = "dialog", path = path)
+        recordUi(RecordedAction.Click(0, 0, root = "dialog", path = path))
         return
       }
       val local = activeDialog.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
-      passUiActions +=
+      recordUi(
         RecordedAction.Click(
           0,
           0,
@@ -324,13 +430,14 @@ object PonderRecorder {
           localX = local.x,
           localY = local.y,
         )
+      )
       return
     }
     // A control of the Ponder dialog itself (timeline / previous / next / restart / info / exit),
     // addressed by its name rather than a path.
     val named = namedPonderUi(target)
     if (named != null) {
-      passUiActions += RecordedAction.Click(0, 0, root = "ui", name = named)
+      recordUi(RecordedAction.Click(0, 0, root = "ui", name = named))
     }
   }
 
@@ -361,8 +468,20 @@ object PonderRecorder {
    */
   private fun structuralPath(root: arc.scene.Element, target: arc.scene.Element): List<RecordedAction.ClickStep>? {
     val steps = ArrayList<RecordedAction.ClickStep>()
-    var current: arc.scene.Element? = target
-    while (current != null && current !== root) {
+    // A click on a button often lands on its inner Image/Label child (those are touchable
+    // too). Address the button itself so replay can click it directly even if layout/hit falls
+    // back to fireClick (an Image has no ClickListener of its own).
+    var start = target
+    var probe: arc.scene.Element? = target
+    while (probe != null && probe !== root) {
+      if (probe is arc.scene.ui.ImageButton || probe is arc.scene.ui.TextButton) {
+        start = probe
+        break
+      }
+      probe = probe.parent
+    }
+    var current: arc.scene.Element = start
+    while (current !== root) {
       val parent = current.parent as? arc.scene.Group ?: return null
       val index = parent.children.indexOf(current, true)
       if (index < 0) return null
@@ -418,16 +537,18 @@ object PonderRecorder {
   private fun scanUi() {
     val root = Core.scene?.root
     if (root != null) {
+      // Forget closed dialogs so a reused singleton (ui.logic, ...) and unrelated later dialogs
+      // are tracked accurately.
+      trackedDialogs.keys.removeAll { it.scene == null || !it.visible }
       val children = root.children
       for (i in 0 until children.size) {
         val child = children[i]
         if (child !is arc.scene.ui.Dialog || !child.isModal || !child.visible) continue
+        if (trackedDialogs.containsKey(child)) continue
+        // A modal dialog appearing while the config table is open — or from another tracked
+        // dialog (nested editor dialogs) — belongs to the recorded scene UI.
         if (uiConfigOpen || trackedDialogs.isNotEmpty()) {
-          if (!trackedDialogs.containsKey(child)) {
-            // A modal dialog appearing while the config table is open is a building dialog (logic
-            // editor, message editor, ...), which the recording follows.
-            if (uiConfigOpen) trackedDialogs[child] = true
-          }
+          trackedDialogs[child] = true
         }
       }
     }
@@ -439,7 +560,7 @@ object PonderRecorder {
       val tx = build.tileX()
       val ty = build.tileY()
       if (inArea(tx, ty)) {
-        passUiActions += RecordedAction.ShowConfig(tx - x1, ty - y1, build.block.name)
+        recordUi(RecordedAction.ShowConfig(tx - x1, ty - y1, build.block.name))
       }
     } else if (!shown && uiConfigOpen) {
       uiConfigOpen = false
@@ -456,9 +577,43 @@ object PonderRecorder {
       scanPlanConfigs()
       scanUi()
     } else {
-      if (!Vars.state.isPaused()) time += Time.delta
+      if (!Vars.state.isPaused() && !Vars.state.isMenu()) time += Time.delta
       scanResumedBuilds()
+      if (continuousSession) scanLive()
+      scanUi()
     }
+  }
+
+  /**
+   * Continuous recording while the game runs: new plans become timed `PlanAdd`s, plan config
+   * edits become `PlanConfigure`s, and opened config panels become `ShowConfig`s — all at the
+   * tick they happened.
+   */
+  private fun scanLive() {
+    val plans = Vars.player?.unit()?.plans ?: return
+    val seen = HashSet<BuildPlan>()
+    plans.each { plan ->
+      if (plan == null) return@each
+      seen += plan
+      val previous = livePlans[plan]
+      if (!livePlans.containsKey(plan)) {
+        livePlans[plan] = plan.config
+        if (inArea(plan.x, plan.y)) {
+          if (plan.breaking) recordLive(RecordedAction.Remove(plan.x - x1, plan.y - y1))
+          else {
+            plan.block?.let {
+              recordLive(RecordedAction.PlanAdd(plan.x - x1, plan.y - y1, it.name, plan.rotation, plan.config))
+            }
+          }
+        }
+      } else if (previous !== plan.config) {
+        livePlans[plan] = plan.config
+        if (inArea(plan.x, plan.y)) {
+          recordLive(RecordedAction.PlanConfigure(plan.x - x1, plan.y - y1, plan.config))
+        }
+      }
+    }
+    livePlans.keys.removeAll { it !in seen }
   }
 
   /** Records plans from earlier passes once the builder unit has finished constructing them. */
@@ -478,14 +633,18 @@ object PonderRecorder {
           iterator.remove()
           continue
         }
-        resumedActions +=
-          RecordedAction.Place(
-            pending.x - x1,
-            pending.y - y1,
-            tile.block().name,
-            build.rotation,
-            build.config(),
-          )
+        // With continuous recording, `onBuildEnd` records the completion at its real tick; this
+        // pass only exists to retire the waiting plan entry.
+        if (!continuousSession) {
+          resumedActions +=
+            RecordedAction.Place(
+              pending.x - x1,
+              pending.y - y1,
+              tile.block().name,
+              build.rotation,
+              localizeConfig(tile.block(), build.config()),
+            )
+        }
         iterator.remove()
       } else if (build == null && !planStillQueued(pending.x, pending.y)) {
         // The plan was cancelled before being built; nothing to record.
@@ -536,18 +695,17 @@ object PonderRecorder {
 
   private fun recordPlanConfigure(plan: BuildPlan) {
     if (!inArea(plan.x, plan.y)) return
-    passUiActions +=
-      RecordedAction.PlanConfigure(plan.x - x1, plan.y - y1, plan.config)
+    recordUi(RecordedAction.PlanConfigure(plan.x - x1, plan.y - y1, plan.config))
   }
 
   private fun onConfig(event: ConfigEvent) {
-    if (!active || !frozen || applying) return
+    if (!active || applying) return
     if (event.player != null && event.player != Vars.player) return
     val tile = event.tile.tile ?: return
     val tx = tile.x.toInt()
     val ty = tile.y.toInt()
     if (!inArea(tx, ty)) return
-    passActions += RecordedAction.Configure(tx - x1, ty - y1, event.value)
+    recordWorld(RecordedAction.Configure(tx - x1, ty - y1, localizeConfig(tile.block(), event.value)))
   }
 
   fun inArea(
@@ -560,7 +718,9 @@ object PonderRecorder {
     init()
     if (active) return
     active = true
+    continuousSession = false
     keyframes.clear()
+    livePlans.clear()
     initial = null
     passActions.clear()
     passUiActions.clear()
@@ -590,6 +750,18 @@ object PonderRecorder {
     }
   }
 
+  /** 会话进行中切换连续模式：打开时快照当前计划，避免把旧计划当成新放置。 */
+  private fun applyContinuousMode(enabled: Boolean) {
+    if (continuousSession == enabled) return
+    continuousSession = enabled
+    livePlans.clear()
+    if (enabled) {
+      Vars.player?.unit()?.plans?.each { plan ->
+        if (plan != null) livePlans[plan] = plan.config
+      }
+    }
+  }
+
   /** 把框选结果规整为合法区域。 */
   fun select(
     ax: Int,
@@ -606,6 +778,13 @@ object PonderRecorder {
 
   private fun beginSession() {
     content = (PonderCore.scene as? UnlockableContentPonder)?.content
+    continuousSession = continuous
+    livePlans.clear()
+    if (continuousSession) {
+      Vars.player?.unit()?.plans?.each { plan ->
+        if (plan != null) livePlans[plan] = plan.config
+      }
+    }
     captureInitial()
     val map = initial
     Log.info(
@@ -637,7 +816,7 @@ object PonderRecorder {
           blocks.setData(lx, ly, tile.block().id)
           val build = tile.build
           rotations[ly * width + lx] = (build?.rotation ?: 0).toShort()
-          configs[ly * width + lx] = build?.config()
+          configs[ly * width + lx] = localizeConfig(tile.block(), build?.config())
         }
       }
     }
@@ -744,20 +923,24 @@ object PonderRecorder {
   fun end() {
     if (frozen) resume()
     active = false
+    continuousSession = false
     frozen = false
     passActions.clear()
     pendingPlans.clear()
     baselinePlans.clear()
     resumedActions.clear()
     awaitingBuilds.clear()
+    livePlans.clear()
   }
 
   /** 清空所有录制数据。 */
   fun clear() {
     if (frozen) resume()
     active = false
+    continuousSession = false
     frozen = false
     keyframes.clear()
+    livePlans.clear()
     initial = null
     passActions.clear()
     passUiActions.clear()
@@ -806,6 +989,7 @@ object PonderRecorder {
       // 关键帧时刻取自冻结时的录制时间，并保证严格递增，避免快速连按时两帧重合。
       val last = keyframes.maxOfOrNull { it.tick } ?: -1f
       keyframes += PonderKeyframe(passTick.coerceAtLeast(last + 1f), actions)
+      keyframes.sortBy { it.tick }
     }
     passActions.clear()
     passUiActions.clear()
@@ -864,7 +1048,7 @@ object PonderRecorder {
     }
     val sceneContent =
       content ?: (PonderCore.scene as? UnlockableContentPonder)?.content ?: Blocks.itemSource
-    val frames = keyframes.sortedBy { it.tick }
+    val frames = orderedKeyframes()
     val timeline =
       KeyframeTimelineScope()
         .apply {
@@ -959,11 +1143,7 @@ object PonderRecorder {
       RecordedAction.HideConfig -> hideConfig()
       is RecordedAction.Click -> {
         if (action.root != null && action.path.isNotEmpty()) {
-          val element = clickTarget(action.root, action.path)
-          if (element != null) {
-            (Core.scene as? POCScene)?.highlight(element)
-            ElementInteraction.click(element)
-          }
+          clickTarget(action.root, action.path)?.let { PonderCore.clickUiElement(it) }
         } else if (action.root != null && action.configLocal) {
           val root =
             when (action.root) {
@@ -971,15 +1151,10 @@ object PonderRecorder {
               "dialog" -> PonderCore.activeDialog()
               else -> null
             } ?: return
-          (Core.scene as? POCScene)?.highlight(root)
-          ElementInteraction.clickAt(root, action.localX, action.localY)
+          PonderCore.clickUiElement(root, action.localX, action.localY)
         } else if (action.name != null) {
-          if (action.root == "ui") PonderCore.findUi(action.name)?.let {
-            (Core.scene as? POCScene)?.highlight(it)
-            ElementInteraction.click(it)
-          } else {
-            clickUi(action.name)
-          }
+          if (action.root == "ui") PonderCore.findUi(action.name)?.let { PonderCore.clickUiElement(it) }
+          else clickUi(action.name)
         } else {
           clickScreen(action.stageX, action.stageY)
         }
@@ -1029,7 +1204,6 @@ object PonderRecorder {
     appendMapDsl(out, map)
     out.append("    }\n")
     keyframes
-      .sortedBy { it.tick }
       .forEach { keyframe ->
         out.append("    frame(${formatFloat(keyframe.tick)}) {\n")
         keyframe.actions.forEach { appendActionDsl(out, it) }
@@ -1200,6 +1374,7 @@ object PonderRecorder {
       is Long -> "${value}L"
       is ItemStack -> "ItemStack(${contentRef(value.item)}, ${value.amount})"
       is IntArray -> "intArrayOf(${value.joinToString(", ")})"
+      is ByteArray -> "byteArrayOf(${value.joinToString(", ")})"
       is Array<*> -> "arrayOf(${value.joinToString(", ") { configExpression(it) }})"
       is UnlockableContent -> contentRef(value)
       is Point2 -> "Point2(${value.x}, ${value.y})"

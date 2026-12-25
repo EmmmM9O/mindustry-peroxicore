@@ -129,6 +129,9 @@ class DefaultPonderInput : PonderInput {
     if (configTable.visible) {
       configTable.setScale(1f, 1f)
       configTable.clearActions()
+      // Position synchronously: a recorded keyframe may click a button in this table in the same
+      // frame, before the config table's own update() gets a chance to align it.
+      tile.updateTableAlign(configTable)
       keepConfigVisible()
     }
     return configTable
@@ -236,7 +239,19 @@ class DefaultPonderInput : PonderInput {
     Draw.reset()
   }
 
-  override fun drawTop() {}
+  override fun drawTop() {
+    // Mirror Mindustry's OverlayRenderer: while a building's config panel is open, let the
+    // building draw its own configure overlay (a power node's range and connectable links,
+    // a bridge's link arrows, ...). The world in scope is the Ponder world, so `world.build`
+    // inside those overrides sees Ponder's tiles.
+    if (config.isShown()) {
+      val selected = config.getSelected()
+      if (selected != null && selected.isValid()) {
+        selected.drawConfigure()
+        Draw.reset()
+      }
+    }
+  }
 
   override fun validPlace(
     x: Int,

@@ -101,6 +101,7 @@ object CialloCodeHighlighter : CodeHighlighter {
       CialloLexer.Tokens.FLOAT,
       CialloLexer.Tokens.NUM_SUFFIX -> CodeTokenType.NUMBER
 
+      CialloLexer.Tokens.IMPORT,
       CialloLexer.Tokens.NULL,
       CialloLexer.Tokens.TRUE,
       CialloLexer.Tokens.FALSE -> CodeTokenType.KEYWORD

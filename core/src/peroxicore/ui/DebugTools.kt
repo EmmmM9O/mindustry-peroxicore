@@ -138,10 +138,22 @@ class DebugTools : FloatingTable() {
 
     add(contentTable).width(400f).height(400f)
     Core.scene.add(this)
+    (Core.scene as? POCScene)?.addKeepOnTop(this)
     // 直接挂在 root 下的表格没有父布局给它设尺寸，width/height 会一直是 0：
     // 必须先 pack()，否则 clampToParent、savePosition 和 ElementBounds 都量不到真实范围。
     pack()
     loadPosition()
+  }
+
+  /**
+   * Keeps the toolbar above dialogs and floating windows: dialogs call `toFront()` when clicked
+   * or shown, so without this the debug panel would be covered by them.
+   */
+  override fun act(delta: Float) {
+    super.act(delta)
+    if (!visible) return
+    val parent = parent ?: return
+    if (getZIndex() != parent.children.size - 1) toFront()
   }
 
   /**

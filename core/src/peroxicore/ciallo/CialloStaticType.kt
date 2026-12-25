@@ -54,17 +54,31 @@ enum class CialloStaticType {
         text.startsWith("\"") -> return STR
         text.startsWith("[") -> return ARR
       }
-      // `5s`, `1.5m`, `60t`: digits then one of the unit suffixes.
-      if (text.last() in "smht" && text.dropLast(1).all { it.isDigit() || it == '.' } &&
-        text.dropLast(1).any { it.isDigit() }
-      ) {
-        return TIME
-      }
+      // `5s`, `1.5m`, `60t`, `1min`, `2second`, `1m5s20t`: one or more number+unit groups.
+      if (isTimeLiteral(text)) return TIME
       if (text.all { it.isDigit() || it == '-' || it == '+' }) return INT
       if (text.count { it == '.' } == 1 && text.all { it.isDigit() || it == '.' || it == '-' || it == '+' }) {
         return FLOAT
       }
       return null
+    }
+
+    private val timeGroup = Regex("(\\d+(?:\\.\\d+)?)([a-zA-Z]+)")
+    private val timeUnits = setOf(
+      "t", "tick", "ticks",
+      "s", "sec", "secs", "second", "seconds",
+      "m", "min", "mins", "minute", "minutes",
+      "h", "hr", "hrs", "hour", "hours",
+    )
+
+    private fun isTimeLiteral(text: String): Boolean {
+      var index = 0
+      while (index < text.length) {
+        val match = timeGroup.matchAt(text, index) ?: return false
+        if (match.groupValues[2].lowercase() !in timeUnits) return false
+        index = match.range.last + 1
+      }
+      return index > 0
     }
   }
 }

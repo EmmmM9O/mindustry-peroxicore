@@ -503,6 +503,25 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     speed(1f)
   }
 
+  /**
+   * Waits [duration] scene ticks and returns a Promise that resolves when the wait is over.
+   *
+   * `delay 5s then { ... }` lets the script continue after the delay without blocking the scene
+   * update; the wait advances with the scene timeline (and is skipped when jumping to a keyframe).
+   */
+  @ToAction
+  fun delay(duration: Float): Promise<Self, Unit> {
+    val promise = Promise<Self, Unit>()
+    if (jump) {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+      return promise
+    }
+    task(duration) {}.end {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+    }
+    return promise
+  }
+
   fun waitUtil(func: () -> Boolean) {
     val origin = this.speed
     speed(0f)
@@ -536,23 +555,21 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * 在录制期被记录成回放步骤而不是立即执行。
    */
   fun clickConfig(x: Float, y: Float) {
-    input.configElement()?.let { (Core.scene as? POCScene)?.highlight(it) }
-    input.clickConfig(x, y)
+    val element = input.configElement() ?: return
+    PonderCore.interactWithElement(element) { input.clickConfig(x, y) }
   }
 
   /** Clicks the named Ponder dialog control (`timeline` / `next` / ...) at replay time. */
   fun clickUi(name: String) {
     val element = PonderCore.findUi(name) ?: return
-    (Core.scene as? POCScene)?.highlight(element)
-    ElementInteraction.click(element)
+    PonderCore.clickUiElement(element)
   }
 
   /** Clicks the topmost scene element at stage coordinates (unnamed config buttons) at replay time. */
   fun clickScreen(x: Float, y: Float) {
     val element = Core.scene?.hit(x, y, true) ?: return
-    (Core.scene as? POCScene)?.highlight(element)
     val local = element.stageToLocalCoordinates(Tmp.v2.set(x, y))
-    ElementInteraction.clickAt(element, local.x, local.y)
+    PonderCore.clickUiElement(element, local.x, local.y)
   }
 
   /**
@@ -607,20 +624,25 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   @ToAction
   fun Element.click(): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
+    val complete = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+    }
     if (jump) {
       ElementInteraction.click(this)
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+      complete()
       return promise
     }
-    val finish = {
-      ElementInteraction.click(this)
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
-    }
-    val scene = Core.scene as? POCScene
-    if (scene == null) {
-      finish()
-    } else {
-      scene.highlight(this, onFinish = finish)
+    PonderCore.queueUiInteraction {
+      val finish: () -> Unit = {
+        try {
+          ElementInteraction.click(this)
+        } finally {
+          complete()
+          PonderCore.finishUiInteraction()
+        }
+      }
+      val scene = Core.scene as? POCScene
+      if (scene == null) finish() else scene.highlight(this, onFinish = finish)
     }
     return promise
   }
@@ -634,20 +656,25 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     y: Float = 0f,
   ): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
+    val complete = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+    }
     if (jump) {
       ElementInteraction.clickAt(this, x, y)
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
+      complete()
       return promise
     }
-    val finish = {
-      ElementInteraction.clickAt(this, x, y)
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
-    }
-    val scene = Core.scene as? POCScene
-    if (scene == null) {
-      finish()
-    } else {
-      scene.highlight(this, onFinish = finish)
+    PonderCore.queueUiInteraction {
+      val finish: () -> Unit = {
+        try {
+          ElementInteraction.clickAt(this, x, y)
+        } finally {
+          complete()
+          PonderCore.finishUiInteraction()
+        }
+      }
+      val scene = Core.scene as? POCScene
+      if (scene == null) finish() else scene.highlight(this, onFinish = finish)
     }
     return promise
   }

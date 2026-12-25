@@ -61,6 +61,32 @@ class CialloCallContext(
       else -> error(what + " expects a number, got " + CialloValues.formatValue(resolved))
     }
 
+  /** A number or a [CialloTime] duration converted to game ticks (`1s` is `60t`). */
+  fun ticks(value: CialloValue, what: String): Float =
+    when (val resolved = resolve(value)) {
+      is CialloTime -> resolved.ticks
+      is CialloInt -> resolved.value.toFloat()
+      is CialloFloat -> resolved.value
+      else -> error(what + " expects a number or a time, got " + CialloValues.formatValue(resolved))
+    }
+
+  /**
+   * Suspends the current [CialloCoroutine] for [ticks] ticks (`await 5s`).
+   *
+   * Nothing blocks: the awaiting interpreter is stepped again by its host once the clock passes.
+   */
+  fun suspend(ticks: Float): Nothing {
+    if (interpreter.coroutine == null) error("await can only be used inside a scheduled scene block")
+    throw CialloAwaitSignal(ticks)
+  }
+
+  /** Queues [block] on the current coroutine so its statements run [interval] ticks apart. */
+  fun runEach(block: CialloBlockValue, interval: Float) {
+    val coroutine = interpreter.coroutine
+      ?: error("runEach can only be used inside a scheduled scene block")
+    coroutine.push(block, interval)
+  }
+
   fun bool(value: CialloValue, what: String): Boolean =
     when (val resolved = resolve(value)) {
       is CialloBool -> resolved.value

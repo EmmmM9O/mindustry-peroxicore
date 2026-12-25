@@ -7,7 +7,8 @@ program
     ;
 
 statement
-    : expression
+    : IMPORT STRING      # importStatement
+    | expression         # expressionStatement
     ;
 
 expression
@@ -106,7 +107,7 @@ RBRACKET    : ']';
 LONG_STRING : '"""' .*? '"""';
 STRING      : '"' ( '\\' . | ~["\\\r\n] )* '"';
 
-NUM_SUFFIX  : DIGIT+ ('.' DIGIT+)? [a-zA-Z];
+NUM_SUFFIX  : DIGIT+ ('.' DIGIT+)? [a-zA-Z]+ (DIGIT+ ('.' DIGIT+)? [a-zA-Z]+)*;
 FLOAT       : DIGIT+ '.' DIGIT+;
 
 INT         : DIGIT+;
@@ -115,6 +116,7 @@ NULL        : 'null';
 TRUE        : 'true';
 FALSE       : 'false';
 
+IMPORT      : 'import';
 IDENTIFIER  : [a-zA-Z_] [a-zA-Z0-9_]*;
 
 // Comments stay in the token stream on the hidden channel so the formatter

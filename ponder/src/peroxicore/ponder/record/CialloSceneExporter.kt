@@ -51,8 +51,7 @@ object CialloSceneExporter : SceneExporter {
         .build()
     )
 
-    recorder.keyframes
-      .sortedBy { it.tick }
+    recorder.orderedKeyframes()
       .forEach { keyframe ->
         val body = CialloBlockSpec.builder()
         keyframe.actions.forEach { appendAction(body, it, recorder) }

@@ -544,11 +544,52 @@ open class PCodeArea @JvmOverloads constructor(
       super.calculateOffsets()
       return
     }
+    // Fast path for the unwrapped editor. `TextArea.calculateOffsets` re-measures the growing prefix
+    // of every line with `GlyphLayout` to find wrap points — O(n²) shaping per keystroke and the
+    // main source of typing lag on long buffers. Without wrapping we only need the line boundaries
+    // (a single newline scan); pre-filling them and `lastText` makes TextArea's own pass a no-op.
+    val rebuilt = text != lastText
+    if (rebuilt) {
+      lastText = text
+      rebuildLineBreaks()
+    }
     measuringUnwrapped = true
     try {
       super.calculateOffsets()
     } finally {
       measuringUnwrapped = false
+    }
+    if (rebuilt) {
+      // TextArea calls its package-private `showCursor()` inside the skipped block; replicate the
+      // parts we need so the caret line stays in sync with the freshly built `linesBreak`.
+      syncCursorLineFromCursor()
+      val visible = linesShowing
+      if (visible > 0) {
+        val step = if (cursorLine >= firstLineShowing) 1 else -1
+        while (firstLineShowing > cursorLine || firstLineShowing + visible - 1 < cursorLine) {
+          firstLineShowing += step
+        }
+      } else {
+        firstLineShowing = cursorLine
+      }
+    }
+  }
+
+  /** Rebuilds [linesBreak] (one start/end pair per logical line) without measuring any glyph. */
+  private fun rebuildLineBreaks() {
+    linesBreak.clear()
+    var lineStart = 0
+    for (index in text.indices) {
+      val ch = text[index]
+      if (ch == '\n' || ch == '\r') {
+        linesBreak.add(lineStart)
+        linesBreak.add(index)
+        lineStart = index + 1
+      }
+    }
+    if (lineStart < text.length) {
+      linesBreak.add(lineStart)
+      linesBreak.add(text.length)
     }
   }
 
@@ -556,6 +597,8 @@ open class PCodeArea @JvmOverloads constructor(
   var wrapLines: Boolean = false
     set(value) {
       field = value
+      // The line-break cache now depends on the wrap mode: force TextArea to rebuild it.
+      lastText = null
       invalidateHierarchy()
       invalidateMetrics()
       invalidateLayout()
@@ -906,6 +949,7 @@ open class PCodeArea @JvmOverloads constructor(
       }
     tip.pack()
     stage.add(tip)
+    (stage as? peroxicore.scene.POCScene)?.addKeepOnTop(tip)
     diagnosticTip = tip
     diagnosticTipLine = line
 
@@ -924,7 +968,10 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   private fun hideDiagnosticTip() {
-    diagnosticTip?.remove()
+    diagnosticTip?.let { tip ->
+      (scene as? peroxicore.scene.POCScene)?.removeKeepOnTop(tip)
+      tip.remove()
+    }
     diagnosticTip = null
     diagnosticTipLine = -1
   }
@@ -1985,9 +2032,16 @@ open class PCodeArea @JvmOverloads constructor(
 
       popup.pack()
       scene.add(popup)
+      // The popup and its detail tip are siblings of the editor's floating dialog, which calls
+      // `toFront()` every frame; pin them on top so the dialog cannot cover them. The tip is
+      // registered after the popup so, when they overlap, the tip stays above the list.
+      (scene as? peroxicore.scene.POCScene)?.addKeepOnTop(popup)
       val tip = buildDetail()
       detail = tip
-      if (tip != null) scene.add(tip)
+      if (tip != null) {
+        scene.add(tip)
+        (scene as? peroxicore.scene.POCScene)?.addKeepOnTop(tip)
+      }
       position()
       applySelectionBackground()
       scrollToSelected()
@@ -2016,8 +2070,17 @@ open class PCodeArea @JvmOverloads constructor(
 
     fun hide() {
       // The editor keeps keyboard focus; the popup is only a sibling in the scene.
-      root?.remove()
-      detail?.remove()
+      val keepScene = stage as? peroxicore.scene.POCScene
+      val popup = root
+      val tip = detail
+      if (popup != null) {
+        keepScene?.removeKeepOnTop(popup)
+        popup.remove()
+      }
+      if (tip != null) {
+        keepScene?.removeKeepOnTop(tip)
+        tip.remove()
+      }
       root = null
       detail = null
       rows = null

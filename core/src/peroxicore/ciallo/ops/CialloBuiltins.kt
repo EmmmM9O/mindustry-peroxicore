@@ -20,6 +20,8 @@ object CialloBuiltins {
       repeat,
       ifTrue,
       loop,
+      await,
+      runEach,
       not,
       binary("add") { context, left, right -> context.interpreter.addValues(left, right) },
       binary("sub") { context, left, right -> context.interpreter.subValues(left, right) },
@@ -120,6 +122,29 @@ object CialloBuiltins {
           }
           else -> context.error("loop expects a block, or a count and a block")
         }
+        return CialloNil.INSTANCE
+      }
+    }
+
+  val await: CialloFreeFunction =
+    object : CialloFreeFunction {
+      override val name: String get() = "await"
+
+      override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue {
+        if (args.size != 1) context.error("await expects a time or a number of ticks")
+        context.suspend(context.ticks(args[0], "await"))
+      }
+    }
+
+  val runEach: CialloFreeFunction =
+    object : CialloFreeFunction {
+      override val name: String get() = "runEach"
+
+      override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue {
+        if (args.size != 2) context.error("runEach expects an interval and a block")
+        val interval = context.ticks(args[0], "runEach interval")
+        val block = context.block(args[1], "runEach")
+        context.runEach(block, interval)
         return CialloNil.INSTANCE
       }
     }

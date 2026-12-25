@@ -93,6 +93,19 @@ class CialloEnvironment(
   /** Extra names a host wants completed even though no value or binding describes them. */
   val completionWords: MutableSet<String> = linkedSetOf()
 
+  /** Host-defined modules importable by name with `import "name"`. */
+  val modules: MutableMap<String, CialloModule> = linkedMapOf()
+
+  /** Registers [module] under [name] (defaults to the module's own name). */
+  fun module(name: String, block: CialloModuleBuilder.() -> Unit): CialloModule {
+    val built = CialloModule.builder(name, block)
+    modules[name] = built
+    return built
+  }
+
+  /** Looks up an importable module by name. */
+  fun resolveModule(name: String): CialloModule? = modules[name]
+
   /**
    * Called with the 0-based source line of every statement the interpreter executes.
    *

@@ -16,6 +16,7 @@ import mindustry.net.*
 import mindustry.ui.*
 import mindustry.world.*
 import peroxicore.*
+import peroxicore.scene.*
 import peroxicore.ponder.api.*
 import peroxicore.ponder.api.ciallo.*
 import peroxicore.ponder.input.*
@@ -187,17 +188,108 @@ object PonderCore : ApplicationListener, TimelineContext {
   }
 
   /**
+   * Installs the dialog interceptor on the current scene.
+   *
    * When the Ponder window is showing, full-screen modal dialogs opened while running inside the
    * Ponder environment (the logic editor, message editor, color picker, ...) are hosted inside the
    * Ponder world instead of the scene root.
+   *
+   * [setup] can run before [peroxicore.scene.POCScene.install] replaces the scene, so this is
+   * called again whenever the Ponder dialog is shown.
    */
+  fun ensureDialogInterceptor() {
+    (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
+  }
+
   private fun interceptDialog(actor: Element): Boolean {
     if (actor !is arc.scene.ui.Dialog) return false
-    if (!displaying || !ponderEnv) return false
+    if (!this::ponder.isInitialized || !ponder.isShown) return false
     // Only full-screen modal dialogs (logic editor, message editor, color picker) are absorbed
     // into the Ponder world; floating non-modal windows stay independent.
     if (!actor.isModal) return false
     return ponder.embedDialog(actor)
+  }
+
+  /**
+   * UI interactions (clicks, config clicks) are serialized so a recorded keyframe that opens a
+   * dialog and closes it in the same frame still leaves the dialog visible for a moment: each
+   * click waits for the previous one's highlight animation to finish.
+   */
+  private val uiInteractionQueue = ArrayDeque<() -> Unit>()
+  private var uiInteractionBusy = false
+
+  /** Drops pending queued UI interactions (scene restart/end). */
+  fun clearUiInteractions() {
+    uiInteractionQueue.clear()
+    uiInteractionBusy = false
+  }
+
+  /** Queues an interaction to run after the previous one finishes. */
+  fun queueUiInteraction(action: () -> Unit) {
+    uiInteractionQueue.addLast(action)
+    pumpUiInteractions()
+  }
+
+  /** Marks the current interaction as done and starts the next queued one. */
+  fun finishUiInteraction() {
+    uiInteractionBusy = false
+    pumpUiInteractions()
+  }
+
+  private fun pumpUiInteractions() {
+    if (uiInteractionBusy) return
+    val next = uiInteractionQueue.removeFirstOrNull() ?: return
+    uiInteractionBusy = true
+    try {
+      next()
+    } catch (error: Throwable) {
+      uiInteractionBusy = false
+      throw error
+    }
+  }
+
+  /**
+   * Highlights [element], then clicks it (or at local [x], [y]) and runs the next queued UI
+   * interaction. During `jump` the click happens immediately without queueing.
+   */
+  fun clickUiElement(element: Element, x: Float? = null, y: Float? = null) {
+    val doClick = {
+      if (x != null && y != null) ElementInteraction.clickAt(element, x, y) else ElementInteraction.click(element)
+    }
+    if (jump) {
+      doClick()
+      return
+    }
+    queueUiInteraction {
+      val finish: () -> Unit = {
+        try {
+          doClick()
+        } finally {
+          finishUiInteraction()
+        }
+      }
+      val scene = Core.scene as? peroxicore.scene.POCScene
+      if (scene == null) finish() else scene.highlight(element, onFinish = finish)
+    }
+  }
+
+  /** Highlights [element], runs [action], then starts the next queued UI interaction. */
+  fun interactWithElement(element: Element, action: () -> Unit) {
+    if (jump) {
+      action()
+      return
+    }
+    queueUiInteraction {
+      val finish: () -> Unit = {
+        try {
+          action()
+        } finally {
+          finishUiInteraction()
+        }
+      }
+      val scene = Core.scene as? peroxicore.scene.POCScene
+      if (scene == null) finish() else scene.highlight(element, onFinish = finish)
+    }
   }
 
   fun hovered(): Displayable? = input.hovered()
@@ -265,6 +357,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   fun beginScene(scene: PonderScene) {
     currentTick = 0f
     speed = 1f
+    clearUiInteractions()
     notifyExecutionLine(null)
     scene.timeline.create()
     begin()
@@ -311,6 +404,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     end()
     PonderGroups.clear()
     currentTick = 0f
+    clearUiInteractions()
     sceneEnd = true
     notifyExecutionLine(null)
   }
@@ -319,7 +413,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     input.setup()
     renderer.setup()
     PonderGroups.setup()
-    (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
+    ensureDialogInterceptor()
   }
 
   fun initPonder() {
@@ -329,7 +423,7 @@ object PonderCore : ApplicationListener, TimelineContext {
     ponder = PonderDialog()
     PonderRegistry.load()
     ui.load()
-    (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
+    ensureDialogInterceptor()
     Events.fire(PonderTrigger.load)
     Time.run(1f) {
 //      PonderRegistry.show(Blocks.electrolyzer)

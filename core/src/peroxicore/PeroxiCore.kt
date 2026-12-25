@@ -84,6 +84,7 @@ class PeroxiCore : POMod() {
       // 全局接管 Core.scene；之后所有 mod 的 UI 都挂在同一个 POCScene 上（幂等）。
       POCScene.install()
       debugTools = DebugTools()
+      (Core.scene as? POCScene)?.addKeepOnTop(debugTools)
       debugTools.visible = debug
     }
   }

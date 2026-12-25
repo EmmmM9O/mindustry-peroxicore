@@ -8,6 +8,7 @@ import mindustry.gen.*
 import mindustry.ui.*
 import mindustry.ui.dialogs.*
 import peroxicore.*
+import peroxicore.scene.*
 import peroxicore.ui.*
 
 /**
@@ -34,6 +35,7 @@ class RecordTools : FloatingTable() {
   val stopButton: ImageButton
   val previewButton: ImageButton
   val exportButton: ImageButton
+  val continuousButton: ImageButton
 
   init {
     key = "peroxicore-record-tools"
@@ -43,21 +45,27 @@ class RecordTools : FloatingTable() {
       }
       .size(defSize)
 
-    // Opens the Ciallo scene editor next to the recording tools.
-    PeroxiCore.debugTools.buttonsBar
-      .button(Icon.terminal, style) {
-        if (sceneEditor.isShown) sceneEditor.hide() else sceneEditor.show()
-      }
-      .size(defSize)
-
     reset()
     add(dragButton).size(defSize)
 
     recordButton = addButton(Icon.play) { onRecord() }
     stopButton = addButton(Icon.pause) { onStop() }
+    val continuousCell =
+      button(Icon.playSmall, Styles.clearTogglei) {
+          PonderRecorder.continuous = continuousButton.isChecked
+        }
+        .size(defSize)
+        .tooltip("连续录制（不冻结时间，按游戏时间实时记录）")
+    continuousButton = continuousCell.get()
+    continuousButton.setChecked(PonderRecorder.continuous)
     previewButton = addButton(Icon.play) { onPreview() }
     exportButton = addButton(Icon.export) { onExport() }
     addButton(Icon.settings) { openSettings() }
+
+    // Opens the Ciallo scene editor from the recording toolbar itself.
+    addButton(Icon.terminal) {
+      if (sceneEditor.isShown) sceneEditor.hide() else sceneEditor.show()
+    }
 
     update {
       recordButton.getStyle().imageUp =
@@ -67,12 +75,16 @@ class RecordTools : FloatingTable() {
           else -> Icon.cancel
         }
       stopButton.getStyle().imageUp = if (PonderRecorder.frozen) Icon.play else Icon.pause
-      stopButton.isDisabled = !PonderRecorder.active
+      stopButton.isDisabled = !PonderRecorder.active || PonderRecorder.continuousRecording
+      continuousButton.isChecked = PonderRecorder.continuous
+      continuousButton.getStyle().imageUp = if (PonderRecorder.continuous) Icon.pause else Icon.play
+      continuousButton.isDisabled = PonderRecorder.frozen
       previewButton.isDisabled = !PonderRecorder.hasRecording
       exportButton.isDisabled = !PonderRecorder.hasRecording
     }
 
     Core.scene.add(this)
+    (Core.scene as? POCScene)?.addKeepOnTop(this)
     this.visible = false
     loadPosition()
   }
