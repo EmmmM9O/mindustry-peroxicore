@@ -1,5 +1,6 @@
 package peroxicore.ponder.record
 
+import arc.math.geom.*
 import arc.util.*
 import mindustry.*
 import mindustry.content.*
@@ -283,6 +284,37 @@ object CialloSceneExporter : SceneExporter {
           }
         }
       }
+      is RecordedAction.Drag -> {
+        // `dialog child 0 ... drag(fromX, fromY, toX, toY, steps)` via the query chain.
+        val chain =
+          CialloChainSpec.builder(action.root ?: "dialog")
+        for (step in action.path) {
+          when (step.kind) {
+            "imageButton" -> {
+              chain.addMember("imageButton")
+              chain.addValue(CialloCodeBlock.of("%S", step.text ?: ""))
+            }
+            "textButton" -> {
+              chain.addMember("textButton")
+              chain.addValue(CialloCodeBlock.of("%S", step.text ?: ""))
+            }
+            else -> {
+              chain.addMember("child")
+              chain.addValue(CialloCodeBlock.of("%L", step.index))
+            }
+          }
+        }
+        chain.addCall("element", emptyList())
+        chain.addCall(
+          "drag",
+          CialloCodeBlock.of("%L", floatLiteral(action.fromX)),
+          CialloCodeBlock.of("%L", floatLiteral(action.fromY)),
+          CialloCodeBlock.of("%L", floatLiteral(action.toX)),
+          CialloCodeBlock.of("%L", floatLiteral(action.toY)),
+          CialloCodeBlock.of("%L", action.steps),
+        )
+        out.addChain(chain.build())
+      }
     }
   }
 
@@ -375,6 +407,17 @@ object CialloSceneExporter : SceneExporter {
         val ref = contentRef(value, PonderRecorder) ?: return null
         CialloCodeBlock.of("%A", ref)
       }
+      is ByteArray -> {
+        // `byteArrayOf(...)` is a Ciallo builtin producing a real host `byte[]`, matching the
+        // `byte[].class` config handlers (canvas pixels, schematics, ...).
+        val items = value.joinToString(", ") { (it.toInt() and 0xFF).toString() }
+        CialloCodeBlock.of("byteArrayOf(%L)", CialloCodeBlock.of(items))
+      }
+      is IntArray -> {
+        if (value.isEmpty()) CialloCodeBlock.of("[%L]", CialloCodeBlock.of(""))
+        else CialloCodeBlock.of("[%L]", CialloCodeBlock.of(value.joinToString(", ") { it.toString() }))
+      }
+      is Point2 -> CialloCodeBlock.of("[%L, %L]", value.x, value.y)
       else -> null
     }
 }

@@ -145,6 +145,7 @@ object CialloPonder {
       "ui" to "ui(name: String)  // timeline / previous / next / restart / info / exit",
       "click" to "ui(\"next\").click()",
       "highlight" to "ui(\"next\").highlight()",
+      "label" to "ui(\"next\") label \"说明\"",
       "slideTo" to "ui(\"speed\").slideTo(0.5)",
       "config" to "config child 5 child 5 click()",
       "dialog" to "dialog child 5 click()",

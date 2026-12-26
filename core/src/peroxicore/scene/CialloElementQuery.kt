@@ -126,7 +126,17 @@ class CialloElementQuery(
         "imageButton" -> element.step(CialloQueryStep.ImageButtonStep(textArg(name, args)))
         "textButton" -> element.step(CialloQueryStep.TextButtonStep(textArg(name, args)))
         "highlight" -> {
-          element.resolve()?.let { (Core.scene as? POCScene)?.highlight(it) }
+          val label = args.getOrNull(0)?.let { (it as? CialloStr)?.value }
+          val side = args.getOrNull(1)?.let { (it as? CialloStr)?.value } ?: "auto"
+          element.resolve()?.let { (Core.scene as? POCScene)?.highlight(it, label = label, labelSide = side) }
+          CialloNil.INSTANCE
+        }
+        "label" -> {
+          // `dialog child 2 label "说明"` — shows the text beside the resolved element with a leader
+          // line, matching Element.label from the Ponder scene surface.
+          val text = args.firstOrNull()?.let { (it as? CialloStr)?.value } ?: ""
+          val side = args.getOrNull(1)?.let { (it as? CialloStr)?.value } ?: "auto"
+          element.resolve()?.let { (Core.scene as? POCScene)?.label(it, text, side = side) }
           CialloNil.INSTANCE
         }
         "click" -> {

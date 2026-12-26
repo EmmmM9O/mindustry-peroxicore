@@ -22,6 +22,7 @@ object CialloBuiltins {
       loop,
       await,
       runEach,
+      byteArrayOf,
       not,
       binary("add") { context, left, right -> context.interpreter.addValues(left, right) },
       binary("sub") { context, left, right -> context.interpreter.subValues(left, right) },
@@ -146,6 +147,24 @@ object CialloBuiltins {
         val block = context.block(args[1], "runEach")
         context.runEach(block, interval)
         return CialloNil.INSTANCE
+      }
+    }
+
+  /**
+   * `byteArrayOf(1, 2, 3)` — a host `ByteArray` value.
+   *
+   * Block configs such as a canvas's pixels are `byte[]`; Ciallo only has integer arrays, so this
+   * builtin wraps a real `ByteArray` that host `Any?` parameters receive as `byte[]`.
+   */
+  val byteArrayOf: CialloFreeFunction =
+    object : CialloFreeFunction {
+      private val opaque: CialloMembers = memberTable {}
+
+      override val name: String get() = "byteArrayOf"
+
+      override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue {
+        val bytes = ByteArray(args.size) { context.int(args[it], "byteArrayOf").toByte() }
+        return CialloHostValue(bytes, "ByteArray", opaque, "byte[" + bytes.size + "]")
       }
     }
 

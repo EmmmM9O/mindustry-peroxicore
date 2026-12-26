@@ -13,6 +13,7 @@ import arc.util.*
 import mindustry.gen.*
 import mindustry.ui.*
 import peroxicore.*
+import java.util.concurrent.*
 
 /**
  * An editable code area built on arc's [TextArea], with pluggable highlighting, completion,
@@ -92,6 +93,21 @@ open class PCodeArea @JvmOverloads constructor(
 
   private var diagnosticsDirty = true
   private var lastDiagnosedText: String? = null
+
+  /**
+   * How long the text must stay unchanged before [CodeLanguage.diagnostics] runs, in milliseconds.
+   *
+   * Diagnostics run the language parser over the whole buffer, which is expensive for a long
+   * script (hundreds of lines take hundreds of milliseconds). Running that on every keystroke
+   * froze typing; the pass is debounced and executed on a background thread instead (see
+   * [scheduleDiagnostics]). Set to `0` to diagnose synchronously on the next draw.
+   */
+  var diagnosticsDebounceMs: Long = 300L
+
+  /** Bumped on every schedule/cancel so a stale background result is discarded. */
+  private var diagnosticsGeneration = 0L
+  private var diagnosticsFuture: ScheduledFuture<*>? = null
+  private var diagnosticsPendingText: String? = null
 
   /** Breadcrumb segments for the caret line, e.g. `frame`, `ifTrue`, `print`. */
   var structurePath: List<String> = emptyList()
@@ -882,8 +898,17 @@ open class PCodeArea @JvmOverloads constructor(
     highlightDirty = true
     diagnosticsDirty = true
     structureDirty = true
+    cancelPendingDiagnostics()
     hideDiagnosticTip()
     hideCompletion()
+  }
+
+  /** Drops any in-flight diagnostics pass; its result will be ignored when it arrives. */
+  private fun cancelPendingDiagnostics() {
+    diagnosticsGeneration++
+    diagnosticsFuture?.cancel(false)
+    diagnosticsFuture = null
+    diagnosticsPendingText = null
   }
 
   /** Marks the renderer layout stale; recomputed on the next draw. */
@@ -900,24 +925,72 @@ open class PCodeArea @JvmOverloads constructor(
     invalidateLayout()
   }
 
-  /** Re-runs the language's diagnostics when the text or language changed. */
+  /**
+   * Re-runs the language's diagnostics when the text or language changed.
+   *
+   * The parse is debounced ([diagnosticsDebounceMs]) and run off the UI thread, so typing never
+   * waits on the language parser; the previous result stays visible until the fresh one arrives.
+   */
   protected fun refreshDiagnostics() {
     if (!diagnosticsDirty && lastDiagnosedText == text) return
-    diagnosticsDirty = false
-    lastDiagnosedText = text
     val reporter = language.diagnostics
-    diagnostics =
-      if (checkDiagnostics && reporter != null) {
-        try {
-          reporter.diagnose(text)
-        } catch (_: Throwable) {
-          emptyList()
-        }
-      } else {
-        emptyList()
-      }
+    if (!checkDiagnostics || reporter == null) {
+      cancelPendingDiagnostics()
+      diagnostics = emptyList()
+      lastDiagnosedText = text
+      diagnosticsDirty = false
+      if (diagnosticTip != null) hideDiagnosticTip()
+      return
+    }
+    if (diagnosticsPendingText == text) return
+    scheduleDiagnostics(text, reporter)
+  }
+
+  private fun scheduleDiagnostics(snapshot: String, reporter: CodeDiagnostics) {
+    cancelPendingDiagnostics()
+    val generation = ++diagnosticsGeneration
+    diagnosticsPendingText = snapshot
+    val app = Core.app
+    val debounce = diagnosticsDebounceMs
+    if (debounce <= 0L) {
+      applyDiagnostics(generation, snapshot, runDiagnostics(reporter, snapshot))
+      return
+    }
+    diagnosticsFuture =
+      diagnosticsExecutor.schedule(
+        {
+          val result = runDiagnostics(reporter, snapshot)
+          val apply = { applyDiagnostics(generation, snapshot, result) }
+          if (app != null) app.post(apply) else apply()
+        },
+        debounce,
+        TimeUnit.MILLISECONDS,
+      )
+  }
+
+  private fun runDiagnostics(reporter: CodeDiagnostics, snapshot: String): List<CodeDiagnostic> =
+    try {
+      reporter.diagnose(snapshot)
+    } catch (_: Throwable) {
+      emptyList()
+    }
+
+  private fun applyDiagnostics(
+    generation: Long,
+    snapshot: String,
+    result: List<CodeDiagnostic>,
+  ) {
+    if (generation != diagnosticsGeneration) return
+    diagnostics = result
+    lastDiagnosedText = snapshot
+    diagnosticsPendingText = null
+    diagnosticsDirty = false
     if (diagnosticTip != null && diagnostics.none { it.line == diagnosticTipLine }) {
       hideDiagnosticTip()
+    }
+    try {
+      Core.graphics?.requestRendering()
+    } catch (_: Throwable) {
     }
   }
 
@@ -2232,6 +2305,12 @@ open class PCodeArea @JvmOverloads constructor(
   }
 
   companion object {
+    /** Single daemon worker for debounced [CodeLanguage.diagnostics] passes. */
+    private val diagnosticsExecutor: ScheduledExecutorService =
+      Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "peroxicore-diagnostics").apply { isDaemon = true }
+      }
+
     /** Horizontal padding inside the line-number gutter, and between gutter and code. */
     private const val GUTTER_PADDING = 8f
 
@@ -2285,11 +2364,23 @@ open class PCodeArea @JvmOverloads constructor(
     ): FloatArray? {
       if (colors.isEmpty()) return null
       val out = FloatArray(text.length) { Float.NaN }
+      if (text.isEmpty()) return out
       val closers = pairs.values.toSet()
       var depth = 0
-
+      // Tokens are sorted and non-overlapping, so advance one cursor instead of rescanning the
+      // list per character (the old linear scan per character was O(text * tokens)).
+      var tokenIndex = 0
+      val tokenCount = tokens.size
       for (i in text.indices) {
-        if (isStringOrComment(tokens, i)) continue
+        while (tokenIndex < tokenCount && tokens[tokenIndex].end <= i) tokenIndex++
+        if (tokenIndex < tokenCount) {
+          val token = tokens[tokenIndex]
+          if (token.start <= i && i < token.end &&
+            (token.type == CodeTokenType.STRING || token.type == CodeTokenType.COMMENT)
+          ) {
+            continue
+          }
+        }
 
         val ch = text[i]
         when {
@@ -2308,20 +2399,6 @@ open class PCodeArea @JvmOverloads constructor(
         }
       }
       return out
-    }
-
-    /** Whether [index] falls inside a string or comment token. */
-    private fun isStringOrComment(tokens: List<CodeToken>, index: Int): Boolean {
-      if (tokens.isEmpty()) return false
-      // Tokens are ordered and non-overlapping, so a linear scan with early exit is fine here; this
-      // runs once per text change, not per frame.
-      for (token in tokens) {
-        if (token.start > index) return false
-        if (index < token.end) {
-          return token.type == CodeTokenType.STRING || token.type == CodeTokenType.COMMENT
-        }
-      }
-      return false
     }
 
     /** A dark mono style matching [PCodeBlock]'s default palette. */

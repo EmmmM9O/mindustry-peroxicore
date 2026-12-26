@@ -48,6 +48,12 @@ enum class SceneInputKind{
  */
 fun interface SceneTouchObserver{
   fun touchDown(target: Element, stageX: Float, stageY: Float, pointer: Int, button: KeyCode)
+
+  /** A pointer that went down on a notified target moved to ([stageX], [stageY]). */
+  fun touchDragged(target: Element, stageX: Float, stageY: Float, pointer: Int) {}
+
+  /** A pointer that went down on a notified target was released at ([stageX], [stageY]). */
+  fun touchUp(target: Element, stageX: Float, stageY: Float, pointer: Int, button: KeyCode) {}
 }
 
 interface SceneHook{
@@ -130,6 +136,8 @@ class POCScene : Scene{
   /** 输入/更新扩展点，见 [SceneHook]。回调过程中允许增删（遍历用快照副本）。 */
   private val hooks = Seq<SceneHook>()
   private val touchObservers = Seq<SceneTouchObserver>()
+  /** Hit element per pointer at touchDown, so drag/up are observed even without a touch focus. */
+  private val observerTargets = arrayOfNulls<Element>(20)
   private val highlights = Seq<ElementHighlight>()
   private val keepOnTop = Seq<Element>()
 
@@ -209,6 +217,9 @@ class POCScene : Scene{
    *
    * 同一个元素重复调用只刷新计时，不会叠加出多份。高亮由本场景在 [act] 里推进、在 [draw]
    * 的最后统一渲染，所以即使元素被后来的 UI 盖住也能看见。
+   *
+   * [label] 非空时在元素旁显示说明框，并用引导线连到元素边缘；[labelSide] 指定方向
+   * （`auto` / `top` / `bottom` / `left` / `right`），[showBox] 为 false 时只显示标签与引导线。
    */
   @JvmOverloads
   fun highlight(
@@ -219,6 +230,9 @@ class POCScene : Scene{
     thickness: Float = 2f,
     interp: Interp = Interp.smooth,
     onFinish: (() -> Unit)? = null,
+    label: String? = null,
+    labelSide: String = "auto",
+    showBox: Boolean = true,
   ): ElementHighlight{
     val existing = findHighlight(element)
     if(existing != null){
@@ -228,14 +242,35 @@ class POCScene : Scene{
       existing.fade = fade
       existing.thickness = thickness
       existing.interp = interp
+      existing.label = label
+      existing.labelSide = labelSide
+      existing.showBox = showBox
       if(onFinish != null) existing.onFinish(onFinish)
       return existing
     }
-    val highlight = ElementHighlight(element, Color(color), thickness, hold, fade, interp)
+    val highlight = ElementHighlight(element, Color(color), thickness, hold, fade, interp, label, labelSide, showBox)
     if(onFinish != null) highlight.onFinish(onFinish)
     highlights.add(highlight)
     return highlight
   }
+
+  /**
+   * 给 [element] 显示一条带引导线的说明标签（不描元素框）。
+   *
+   * 等价于 `highlight(element, label = label, labelSide = side, showBox = false)`。
+   */
+  @JvmOverloads
+  fun label(
+    element: Element,
+    label: String,
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    side: String = "auto",
+    interp: Interp = Interp.smooth,
+    onFinish: (() -> Unit)? = null,
+  ): ElementHighlight =
+    highlight(element, color, hold, fade, interp = interp, onFinish = onFinish, label = label, labelSide = side, showBox = false)
 
   /** 正在高亮的 [element]，没有则返回 null。 */
   fun findHighlight(element: Element): ElementHighlight? = highlights.find { it.element === element }
@@ -569,6 +604,7 @@ class POCScene : Scene{
     val target = hit(tempCoords.x, tempCoords.y, true)
     if(target != null){
       if(touchObservers.size > 0){
+        observerTargets[pointer] = target
         for(i in 0 until touchObservers.size) touchObservers[i].touchDown(target, tempCoords.x, tempCoords.y, pointer, button)
       }
       target.fire(event)
@@ -590,9 +626,17 @@ class POCScene : Scene{
     mouseScreenX = screenX
     mouseScreenY = screenY
 
-    if(touchFocuses.size == 0) return false
-
     screenToStageCoordinates(tempCoords.set(screenX.toFloat(), screenY.toFloat()))
+
+    if(touchFocuses.size == 0){
+      // The bottom element declined touchDown (a canvas fill pass, a passive label, ...), so no
+      // touch focus exists; still forward the movement to observers watching the hit element.
+      val target = observerTargets[pointer]
+      if(target != null){
+        for(i in 0 until touchObservers.size) touchObservers[i].touchDragged(target, tempCoords.x, tempCoords.y, pointer)
+      }
+      return false
+    }
 
     val event = Pools.obtain(InputEvent::class.java) { InputEvent() }
     event.type = InputEvent.InputEventType.touchDragged
@@ -601,12 +645,17 @@ class POCScene : Scene{
     event.pointer = pointer
 
     val focuses = touchFocuses.begin()
+    val notified = HashSet<Int>()
     for(i in 0 until touchFocuses.size){
       val focus = focuses[i]
       if(focus.pointer != pointer) continue
       if(!touchFocuses.contains(focus, true)) continue // Touch focus already gone.
       event.targetActor = focus.target
       event.listenerActor = focus.listenerActor
+      val target = focus.target
+      if(target != null && touchObservers.size > 0 && notified.add(pointer)){
+        for(j in 0 until touchObservers.size) touchObservers[j].touchDragged(target, tempCoords.x, tempCoords.y, pointer)
+      }
       if(focus.listener?.handle(event) == true) event.handle()
     }
     touchFocuses.end()
@@ -624,9 +673,14 @@ class POCScene : Scene{
     pointerScreenX[pointer] = screenX
     pointerScreenY[pointer] = screenY
 
-    if(touchFocuses.size == 0) return false
+    val hitTarget = observerTargets[pointer].also { observerTargets[pointer] = null }
 
-    screenToStageCoordinates(tempCoords.set(screenX.toFloat(), screenY.toFloat()))
+    if(touchFocuses.size == 0){
+      if(hitTarget != null){
+        for(i in 0 until touchObservers.size) touchObservers[i].touchUp(hitTarget, tempCoords.x, tempCoords.y, pointer, button)
+      }
+      return false
+    }
 
     val event = Pools.obtain(InputEvent::class.java) { InputEvent() }
     event.type = InputEvent.InputEventType.touchUp
@@ -636,16 +690,25 @@ class POCScene : Scene{
     event.keyCode = button
 
     val focuses = touchFocuses.begin()
+    val notified = HashSet<Int>()
     for(i in 0 until touchFocuses.size){
       val focus = focuses[i]
       if(focus.pointer != pointer || focus.button != button) continue
       if(!touchFocuses.remove(focus, true)) continue // Touch focus already gone.
       event.targetActor = focus.target
       event.listenerActor = focus.listenerActor
+      val target = focus.target
+      if(target != null && touchObservers.size > 0 && notified.add(pointer)){
+        for(j in 0 until touchObservers.size) touchObservers[j].touchUp(target, tempCoords.x, tempCoords.y, pointer, button)
+      }
       if(focus.listener?.handle(event) == true) event.handle()
       Pools.free(focus)
     }
     touchFocuses.end()
+
+    if(notified.isEmpty() && hitTarget != null){
+      for(i in 0 until touchObservers.size) touchObservers[i].touchUp(hitTarget, tempCoords.x, tempCoords.y, pointer, button)
+    }
 
     val handled = event.handled
     Pools.free(event)

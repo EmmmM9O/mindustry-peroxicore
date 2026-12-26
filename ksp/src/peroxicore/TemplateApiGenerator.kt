@@ -341,7 +341,9 @@ class TemplateApiProcessor(
     return when (fqn) {
       "kotlin.Int" -> "CialloParams.int(\"$name\"$defaultArg)"
       "kotlin.Float" -> "CialloParams.float(\"$name\"$defaultArg)"
-      "kotlin.String" -> "CialloParams.str(\"$name\"$defaultArg)"
+      "kotlin.String" ->
+        if (type.isMarkedNullable) "CialloParams.str(\"$name\", nullable = true$defaultArg)"
+        else "CialloParams.str(\"$name\"$defaultArg)"
       "kotlin.Boolean" -> "CialloParams.bool(\"$name\"$defaultArg)"
       "kotlin.Byte" -> "CialloParams.byte(\"$name\"$defaultArg)"
       "kotlin.Any" -> "CialloParams.any(\"$name\"$defaultArg)"

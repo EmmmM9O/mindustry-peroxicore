@@ -121,7 +121,6 @@ class CialloSceneScope(
    */
   fun beginRound() {
     cancelScripts()
-    PonderCore.clearUiInteractions()
     // `isolated()` is a nested *global* scope: `mount` writes here instead of the parent, so
     // replacing it drops every variable the previous round mounted while still seeing scene-level
     // mounts (`@x mount null` at top level) through the parent chain.
@@ -386,6 +385,7 @@ class CialloSceneScope(
         "frame" to "frame(time: Float|Time) { ... }",
         "config" to "config child 5 child 5 click()",
         "dialog" to "dialog child 5 click()",
+        "label" to "ui(\"next\") label \"说明\"",
         "delay" to "delay(5s) then { ... }",
         "await" to "await 5s",
         "runEach" to "runEach(1s) { ... }",

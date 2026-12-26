@@ -46,7 +46,7 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
   )
 
   private val shapeCache = object : LinkedHashMap<String, Shaped>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Shaped>?): Boolean = size > 512
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Shaped>?): Boolean = size > 4096
   }
 
   private fun shaped(text: String): Shaped =
@@ -182,7 +182,7 @@ open class FreeTypeCodeTextRenderer @JvmOverloads constructor(
   }
 
   private val measureCache = object : LinkedHashMap<String, Float>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean = size > 256
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean = size > 4096
   }
 
   override fun measureText(text: String): Float {

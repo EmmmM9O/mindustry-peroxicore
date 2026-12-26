@@ -201,6 +201,9 @@ object PonderCore : ApplicationListener, TimelineContext {
     (Core.scene as? peroxicore.scene.POCScene)?.addInterceptor = ::interceptDialog
   }
 
+  /** True when [element] is this module's host Ponder dialog (not a scene-hosted building dialog). */
+  fun isHostDialog(element: Element): Boolean = this::ponder.isInitialized && element === ponder
+
   private fun interceptDialog(actor: Element): Boolean {
     if (actor !is arc.scene.ui.Dialog) return false
     if (!this::ponder.isInitialized || !ponder.isShown) return false
@@ -211,85 +214,21 @@ object PonderCore : ApplicationListener, TimelineContext {
   }
 
   /**
-   * UI interactions (clicks, config clicks) are serialized so a recorded keyframe that opens a
-   * dialog and closes it in the same frame still leaves the dialog visible for a moment: each
-   * click waits for the previous one's highlight animation to finish.
-   */
-  private val uiInteractionQueue = ArrayDeque<() -> Unit>()
-  private var uiInteractionBusy = false
-
-  /** Drops pending queued UI interactions (scene restart/end). */
-  fun clearUiInteractions() {
-    uiInteractionQueue.clear()
-    uiInteractionBusy = false
-  }
-
-  /** Queues an interaction to run after the previous one finishes. */
-  fun queueUiInteraction(action: () -> Unit) {
-    uiInteractionQueue.addLast(action)
-    pumpUiInteractions()
-  }
-
-  /** Marks the current interaction as done and starts the next queued one. */
-  fun finishUiInteraction() {
-    uiInteractionBusy = false
-    pumpUiInteractions()
-  }
-
-  private fun pumpUiInteractions() {
-    if (uiInteractionBusy) return
-    val next = uiInteractionQueue.removeFirstOrNull() ?: return
-    uiInteractionBusy = true
-    try {
-      next()
-    } catch (error: Throwable) {
-      uiInteractionBusy = false
-      throw error
-    }
-  }
-
-  /**
-   * Highlights [element], then clicks it (or at local [x], [y]) and runs the next queued UI
-   * interaction. During `jump` the click happens immediately without queueing.
+   * Highlights [element] and clicks it (or at local [x], [y]) immediately.
+   *
+   * The highlight is purely visual: it must not delay the click, otherwise a recorded keyframe
+   * that opens a dialog and a later keyframe that clicks inside it run out of order with the
+   * scene timeline.
    */
   fun clickUiElement(element: Element, x: Float? = null, y: Float? = null) {
-    val doClick = {
-      if (x != null && y != null) ElementInteraction.clickAt(element, x, y) else ElementInteraction.click(element)
-    }
-    if (jump) {
-      doClick()
-      return
-    }
-    queueUiInteraction {
-      val finish: () -> Unit = {
-        try {
-          doClick()
-        } finally {
-          finishUiInteraction()
-        }
-      }
-      val scene = Core.scene as? peroxicore.scene.POCScene
-      if (scene == null) finish() else scene.highlight(element, onFinish = finish)
-    }
+    (Core.scene as? peroxicore.scene.POCScene)?.highlight(element)
+    if (x != null && y != null) ElementInteraction.clickAt(element, x, y) else ElementInteraction.click(element)
   }
 
-  /** Highlights [element], runs [action], then starts the next queued UI interaction. */
+  /** Highlights [element] and runs [action] immediately. */
   fun interactWithElement(element: Element, action: () -> Unit) {
-    if (jump) {
-      action()
-      return
-    }
-    queueUiInteraction {
-      val finish: () -> Unit = {
-        try {
-          action()
-        } finally {
-          finishUiInteraction()
-        }
-      }
-      val scene = Core.scene as? peroxicore.scene.POCScene
-      if (scene == null) finish() else scene.highlight(element, onFinish = finish)
-    }
+    (Core.scene as? peroxicore.scene.POCScene)?.highlight(element)
+    action()
   }
 
   fun hovered(): Displayable? = input.hovered()
@@ -357,7 +296,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   fun beginScene(scene: PonderScene) {
     currentTick = 0f
     speed = 1f
-    clearUiInteractions()
+    if (this::ponder.isInitialized) ponder.clearEmbeddedDialogs()
     notifyExecutionLine(null)
     scene.timeline.create()
     begin()
@@ -397,6 +336,7 @@ object PonderCore : ApplicationListener, TimelineContext {
 
   fun endScene() {
     val current = scene ?: return
+    if (this::ponder.isInitialized) ponder.clearEmbeddedDialogs()
     begin()
     current.timeline.end()
     renderer.endWorld()
@@ -404,7 +344,6 @@ object PonderCore : ApplicationListener, TimelineContext {
     end()
     PonderGroups.clear()
     currentTick = 0f
-    clearUiInteractions()
     sceneEnd = true
     notifyExecutionLine(null)
   }

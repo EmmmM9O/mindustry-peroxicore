@@ -48,7 +48,12 @@ class CialloHostParam(
           is CialloTime -> 1
           else -> null
         }
-      CialloParamKind.Str -> if (value is CialloStr) 2 else null
+      CialloParamKind.Str ->
+        when {
+          value is CialloStr -> 2
+          value === CialloNil.INSTANCE && nullable -> 2
+          else -> null
+        }
       CialloParamKind.Bool -> if (value is CialloBool) 2 else null
       CialloParamKind.Byte -> if (value is CialloInt) 2 else null
       CialloParamKind.Any -> 2
@@ -71,7 +76,12 @@ class CialloHostParam(
           is CialloTime -> value.ticks
           else -> mismatch(value)
         }
-      CialloParamKind.Str -> (value as? CialloStr)?.value ?: mismatch(value)
+      CialloParamKind.Str ->
+        when (value) {
+          is CialloStr -> value.value
+          CialloNil.INSTANCE -> null
+          else -> mismatch(value)
+        }
       CialloParamKind.Bool -> (value as? CialloBool)?.value ?: mismatch(value)
       CialloParamKind.Byte -> (value as? CialloInt)?.value?.toByte() ?: mismatch(value)
       CialloParamKind.Any -> unwrapped(value)
@@ -116,8 +126,11 @@ object CialloParams {
   fun float(name: String, default: (() -> Any?)? = null) =
     CialloHostParam(name, CialloParamKind.Float, default = default)
 
-  fun str(name: String, default: (() -> Any?)? = null) =
-    CialloHostParam(name, CialloParamKind.Str, default = default)
+  fun str(
+    name: String,
+    nullable: Boolean = false,
+    default: (() -> Any?)? = null,
+  ) = CialloHostParam(name, CialloParamKind.Str, nullable = nullable, default = default)
 
   fun bool(name: String, default: (() -> Any?)? = null) =
     CialloHostParam(name, CialloParamKind.Bool, default = default)

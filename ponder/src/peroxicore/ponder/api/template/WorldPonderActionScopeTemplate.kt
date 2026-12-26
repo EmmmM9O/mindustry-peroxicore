@@ -592,12 +592,17 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * 跳到标记的快速播放阶段不触发高亮，直接 resolve。配合 `then { }` 可以让后续操作排在高亮
    * 之后：`ui("ok") highlight() then { ... }`。
+   *
+   * [label] 非空时在元素旁同时显示说明框和引导线（与 [POCScene.highlight] 的标签一致）。
    */
-  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f"])
+  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "null", "\"auto\"", "true"])
   fun Element.highlight(
     color: Color = Pal.accent,
     hold: Float = 0.12f,
     fade: Float = 0.9f,
+    label: String? = null,
+    labelSide: String = "auto",
+    showBox: Boolean = true,
   ): Promise<Self, Element> {
     val promise = Promise<Self, Element>()
     if (jump) {
@@ -611,44 +616,66 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     if (scene == null) {
       finish()
     } else {
-      scene.highlight(this, color, hold, fade, onFinish = finish)
+      scene.highlight(
+        this,
+        color,
+        hold,
+        fade,
+        onFinish = finish,
+        label = label,
+        labelSide = labelSide,
+        showBox = showBox,
+      )
     }
     return promise
   }
 
   /**
-   * 在自己的中心模拟一次点击：先高亮，等高亮播完再真正触发点击。
+   * 在元素旁显示一条带引导线的说明标签（不描元素框），播完淡出后 resolve。
    *
-   * 返回 Promise，点击完成后 resolve；`then { }` 可以接在点击之后执行。
+   * 例：`ui("next") label "下一步"`；[side] 取 `auto` / `top` / `bottom` / `left` / `right`。
+   */
+  @ToAction(defaults = ["", "mindustry.graphics.Pal.accent", "0.12f", "0.9f", "\"auto\""])
+  fun Element.label(
+    text: String,
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    side: String = "auto",
+  ): Promise<Self, Element> {
+    val promise = Promise<Self, Element>()
+    if (jump) {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+      return promise
+    }
+    val finish = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+    }
+    val scene = Core.scene as? POCScene
+    if (scene == null) {
+      finish()
+    } else {
+      scene.label(this, text, color, hold, fade, side, onFinish = finish)
+    }
+    return promise
+  }
+
+  /**
+   * 在自己中心模拟一次点击：先高亮（视觉提示，不阻塞），立即触发点击。
+   *
+   * 返回已 resolve 的 Promise；`then { }` 可以接在点击之后执行。
    */
   @ToAction
   fun Element.click(): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
-    val complete = {
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
-    }
-    if (jump) {
-      ElementInteraction.click(this)
-      complete()
-      return promise
-    }
-    PonderCore.queueUiInteraction {
-      val finish: () -> Unit = {
-        try {
-          ElementInteraction.click(this)
-        } finally {
-          complete()
-          PonderCore.finishUiInteraction()
-        }
-      }
-      val scene = Core.scene as? POCScene
-      if (scene == null) finish() else scene.highlight(this, onFinish = finish)
-    }
+    (Core.scene as? POCScene)?.highlight(this)
+    ElementInteraction.click(this)
+    promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
     return promise
   }
 
   /**
-   * 在自己的局部坐标 ([x], [y]) 处模拟一次点击：同样先高亮、播完再点击。
+   * 在自己的局部坐标 ([x], [y]) 处模拟一次点击：同样先高亮、立即点击。
    */
   @ToAction(defaults = ["0f", "0f"])
   fun Element.clickAt(
@@ -656,26 +683,9 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     y: Float = 0f,
   ): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
-    val complete = {
-      promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
-    }
-    if (jump) {
-      ElementInteraction.clickAt(this, x, y)
-      complete()
-      return promise
-    }
-    PonderCore.queueUiInteraction {
-      val finish: () -> Unit = {
-        try {
-          ElementInteraction.clickAt(this, x, y)
-        } finally {
-          complete()
-          PonderCore.finishUiInteraction()
-        }
-      }
-      val scene = Core.scene as? POCScene
-      if (scene == null) finish() else scene.highlight(this, onFinish = finish)
-    }
+    (Core.scene as? POCScene)?.highlight(this)
+    ElementInteraction.clickAt(this, x, y)
+    promise.resolve(this@WorldPonderActionScopeTemplate as Self, Unit)
     return promise
   }
 

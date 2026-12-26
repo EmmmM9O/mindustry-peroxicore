@@ -6,8 +6,11 @@ import arc.graphics.g2d.*
 import arc.math.*
 import arc.math.geom.*
 import arc.scene.*
+import arc.scene.ui.layout.*
 import arc.util.*
+import arc.util.pooling.*
 import mindustry.graphics.*
+import mindustry.ui.*
 
 /**
  * [Element] 范围的查询与绘制。
@@ -121,6 +124,10 @@ object ElementBounds{
  *
  * 只是数据与绘制，不负责计时；由 [POCScene] 在 `act` 里推进、在 `draw` 里渲染。
  * 元素中途被移出场景时依旧会走完淡出，只是不再绘制。
+ *
+ * 可选 [label] 会在元素旁画一个带黑底的说明框，并用一条细引导线把说明框连到元素边缘
+ * （[labelSide] 指定放在哪一侧，默认自动挑空间较大的一边）。[showBox] 为 false 时可只显示
+ * 标签和引导线，不描元素的框。
  */
 class ElementHighlight(
   val element: Element,
@@ -130,6 +137,12 @@ class ElementHighlight(
   var fade: Float = 0.9f,
   /** 淡出曲线，默认 [Interp.smooth]（smoothstep）。 */
   var interp: Interp = Interp.smooth,
+  /** 可选的说明文字；非空时在元素旁绘制标签与引导线。 */
+  var label: String? = null,
+  /** 说明框相对元素的方向：`top` / `bottom` / `left` / `right` / `auto`。 */
+  var labelSide: String = "auto",
+  /** 是否同时描元素外框。只想要「标签 + 引导线」时设为 false。 */
+  var showBox: Boolean = true,
 ){
   var elapsed = 0f
 
@@ -176,13 +189,116 @@ class ElementHighlight(
     if(!isShown(element)) return
     val a = alpha
     if(a <= 0f) return
-    ElementBounds.draw(
-      ElementBounds.stageBounds(element, Tmp.r2),
-      Tmp.c2.set(color).a(color.a * a),
-      thickness,
-      fillAlpha = 0.18f * a,
-    )
+    val bounds = ElementBounds.stageBounds(element, Tmp.r2)
+    if(showBox){
+      ElementBounds.draw(
+        bounds,
+        Tmp.c2.set(color).a(color.a * a),
+        thickness,
+        fillAlpha = 0.18f * a,
+      )
+    }
+    val text = label
+    if(!text.isNullOrEmpty()) drawLabel(bounds, text, a)
   }
+
+  /**
+   * 在元素旁画说明标签和引导线。
+   *
+   * 标签框画在 [bounds] 外侧（按 [labelSide] 选边，夹在场景范围内），引导线从标签框边缘
+   * 连到元素边框上最近的点，并在元素端画一个小圆点。全部用 [Fonts.outline] 与舞台坐标直接绘制，
+   * 与 [ElementBounds.draw] 处于同一阶段。
+   */
+  private fun drawLabel(bounds: Rect, text: String, fadeAlpha: Float){
+    val scene = element.scene ?: return
+    val font = Fonts.outline
+    val oldScale = font.data.scaleX
+    val oldInt = font.usesIntegerPositions()
+    val oldColor = Tmp.c3.set(font.color)
+    val layout = GlyphLayout()
+    val drawColor = Tmp.c2.set(color).a(color.a * fadeAlpha)
+    try{
+      font.setUseIntegerPositions(false)
+      font.data.setScale(1f / Scl.scl(1f))
+      layout.setText(font, text, drawColor, 0f, Align.left, false)
+
+      val padX = Scl.scl(8f)
+      val padY = Scl.scl(6f)
+      val boxW = layout.width + padX * 2f
+      val boxH = layout.height + padY * 2f
+      val gap = Scl.scl(14f)
+
+      val sides = when(labelSide.lowercase()){
+        "top", "bottom", "left", "right" -> listOf(labelSide.lowercase())
+        else -> listOf("right", "left", "top", "bottom")
+      }
+      var side = sides.first()
+      var box = Rect()
+      for(candidate in sides){
+        box = labelBox(bounds, boxW, boxH, gap, candidate)
+        val inside = box.x >= Scl.scl(2f) && box.y >= Scl.scl(2f) &&
+          box.x + box.width <= scene.width - Scl.scl(2f) &&
+          box.y + box.height <= scene.height - Scl.scl(2f)
+        if(inside || candidate == sides.last()){
+          side = candidate
+          break
+        }
+      }
+      // 仍越界时夹回可视区，避免标签被裁在屏幕外。
+      box.x = box.x.coerceIn(Scl.scl(2f), (scene.width - box.width - Scl.scl(2f)).coerceAtLeast(Scl.scl(2f)))
+      box.y = box.y.coerceIn(Scl.scl(2f), (scene.height - box.height - Scl.scl(2f)).coerceAtLeast(Scl.scl(2f)))
+
+      // 引导线：标签框朝向元素一侧的边缘中点 → 元素边框上的对应点。
+      val anchor = Tmp.v1
+      val border = Tmp.v2
+      when(side){
+        "top" -> {
+          anchor.set(box.x + box.width / 2f, box.y)
+          border.set(bounds.x + bounds.width / 2f, bounds.y + bounds.height)
+        }
+        "bottom" -> {
+          anchor.set(box.x + box.width / 2f, box.y + box.height)
+          border.set(bounds.x + bounds.width / 2f, bounds.y)
+        }
+        "left" -> {
+          anchor.set(box.x + box.width, box.y + box.height / 2f)
+          border.set(bounds.x, bounds.y + bounds.height / 2f)
+        }
+        else -> {
+          anchor.set(box.x, box.y + box.height / 2f)
+          border.set(bounds.x + bounds.width, bounds.y + bounds.height / 2f)
+        }
+      }
+      Draw.color(drawColor)
+      Lines.stroke(Scl.scl(1.5f))
+      Lines.line(anchor.x, anchor.y, border.x, border.y)
+      Fill.circle(border.x, border.y, Scl.scl(2.5f))
+
+      // 标签背景与文字。
+      Draw.color(0f, 0f, 0f, 0.82f * fadeAlpha)
+      Fill.rect(box.x + box.width / 2f, box.y + box.height / 2f, box.width, box.height)
+      Draw.color(drawColor)
+      Lines.stroke(Scl.scl(1f))
+      Lines.rect(box.x, box.y, box.width, box.height)
+      font.setColor(drawColor)
+      font.draw(text, box.x + padX, box.y + padY + layout.height)
+    }finally{
+      font.setColor(oldColor)
+      font.data.setScale(oldScale)
+      font.setUseIntegerPositions(oldInt)
+      Pools.free(layout)
+      Draw.color()
+    }
+  }
+
+  /** 标签框位置（舞台坐标，左下角），放在 [bounds] 的 [side] 一侧。 */
+  private fun labelBox(bounds: Rect, width: Float, height: Float, gap: Float, side: String): Rect =
+    when(side){
+      "top" -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y + bounds.height + gap, width, height)
+      "bottom" -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y - gap - height, width, height)
+      "left" -> Rect(bounds.x - gap - width, bounds.y + bounds.height / 2f - height / 2f, width, height)
+      else -> Rect(bounds.x + bounds.width + gap, bounds.y + bounds.height / 2f - height / 2f, width, height)
+    }
 
   /** 元素自己和所有祖先都可见才画；隐藏的控件不该冒出框来。 */
   private fun isShown(element: Element): Boolean{

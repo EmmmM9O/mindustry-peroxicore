@@ -2,6 +2,7 @@ package peroxicore.ponder.record
 
 import arc.*
 import arc.graphics.*
+import arc.input.*
 import arc.math.geom.*
 import arc.scene.style.*
 import arc.util.*
@@ -90,6 +91,25 @@ sealed class RecordedAction(open val x: Int, open val y: Int) {
 
   /** One structural step towards a clicked element. `kind`: `child`, `find`, `imageButton`, `textButton`. */
   data class ClickStep(val kind: String, val index: Int = -1, val text: String? = null)
+
+  /**
+   * A drag on a UI element (a canvas stroke, a slider, ...): from ([fromX], [fromY]) to
+   * ([toX], [toY]) in the element's local coordinates, ending with a release.
+   *
+   * Addressed the same way as [Click] (`root` + [path]) with coordinates relative to the target
+   * element, so replay does not depend on its position on screen at capture time.
+   */
+  data class Drag(
+    override val x: Int,
+    override val y: Int,
+    val root: String? = null,
+    val path: List<ClickStep> = emptyList(),
+    val fromX: Float = 0f,
+    val fromY: Float = 0f,
+    val toX: Float = 0f,
+    val toY: Float = 0f,
+    val steps: Int = 1,
+  ) : RecordedAction(x, y)
 }
 
 /** 一个关键帧：在 [tick] 时刻瞬间发生的一组改动。设置面板可以直接修改 [tick] 与 [icon]。 */
@@ -161,6 +181,12 @@ object PonderRecorder {
 
   /** 最后一个关键帧之后额外保留的 tick 数。 */
   var tailTicks = 60f
+
+  /** A pointer moving fewer stage units than this between down and up still counts as a click. */
+  private const val DRAG_THRESHOLD = 12f
+
+  /** Distance between recorded drag samples, in element-local pixels. */
+  private const val DRAG_STEP_PIXELS = 8f
 
   /** 所有可用的导出器；新增格式只需要往这里加一个实现。 */
   val exporters = mutableListOf<SceneExporter>(KotlinSceneExporter, CialloSceneExporter)
@@ -240,9 +266,153 @@ object PonderRecorder {
   /** Modal dialogs opened while a config panel is open (building logic/message dialogs). */
   private val trackedDialogs = java.util.IdentityHashMap<arc.scene.Element, Boolean>()
 
-  private val touchObserver = peroxicore.scene.SceneTouchObserver { target, stageX, stageY, _, _ ->
-    if (!active || PonderCore.ponderEnv) return@SceneTouchObserver
-    recordClick(target, stageX, stageY)
+  /**
+   * Pointer state between touchDown and touchUp, so a drag is distinguished from a click: a
+   * gesture that moved past [DRAG_THRESHOLD] in stage units records a [RecordedAction.Drag] (and
+   * not a click), while a short press records the existing [RecordedAction.Click].
+   */
+  private class PointerCapture(
+    val target: arc.scene.Element,
+    val downStageX: Float,
+    val downStageY: Float,
+    val downLocalX: Float,
+    val downLocalY: Float,
+  ) {
+    var lastLocalX: Float = downLocalX
+    var lastLocalY: Float = downLocalY
+    var moved: Boolean = false
+    var dragRoot: String? = null
+  }
+
+  private val pointers = HashMap<Int, PointerCapture>()
+
+  private val touchObserver =
+    object : peroxicore.scene.SceneTouchObserver {
+      override fun touchDown(
+        target: arc.scene.Element,
+        stageX: Float,
+        stageY: Float,
+        pointer: Int,
+        button: KeyCode,
+      ) {
+        if (!active || PonderCore.ponderEnv || (!frozen && !continuousSession)) return
+        val resolved = resolveUiTarget(target) ?: return
+        val local = resolved.target.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
+        pointers[pointer] =
+          PointerCapture(
+            resolved.target,
+            stageX,
+            stageY,
+            local.x,
+            local.y,
+          ).also {
+            it.dragRoot = resolved.root
+          }
+      }
+
+      override fun touchDragged(
+        target: arc.scene.Element,
+        stageX: Float,
+        stageY: Float,
+        pointer: Int,
+      ) {
+        if (!active || PonderCore.ponderEnv || (!frozen && !continuousSession)) return
+        val capture = pointers[pointer] ?: return
+        if (!capture.moved && !isDrag(capture, stageX, stageY)) return
+        capture.moved = true
+        val local = capture.target.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
+        emitDragSegment(capture, local.x, local.y)
+      }
+
+      override fun touchUp(
+        target: arc.scene.Element,
+        stageX: Float,
+        stageY: Float,
+        pointer: Int,
+        button: KeyCode,
+      ) {
+        if (!active || PonderCore.ponderEnv) return
+        val capture = pointers.remove(pointer) ?: return
+        if (!capture.moved) {
+          recordClick(capture.target, stageX, stageY)
+          return
+        }
+        val local = capture.target.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY))
+        emitDragSegment(capture, local.x, local.y, force = true)
+      }
+    }
+
+  private fun isDrag(capture: PointerCapture, stageX: Float, stageY: Float): Boolean =
+    Math.abs(stageX - capture.downStageX) + Math.abs(stageY - capture.downStageY) >= DRAG_THRESHOLD
+
+  /**
+   * Emits one [RecordedAction.Drag] segment from the last emitted point to ([localX], [localY])
+   * once the pointer moved at least [DRAG_STEP_PIXELS] (or [force]d on release).
+   *
+   * Recording the polyline as short straight drags keeps freehand strokes (canvas painting) intact
+   * while reusing the existing single-drag replay/export surface.
+   */
+  private fun emitDragSegment(
+    capture: PointerCapture,
+    localX: Float,
+    localY: Float,
+    force: Boolean = true,
+  ) {
+    val dx = localX - capture.lastLocalX
+    val dy = localY - capture.lastLocalY
+    if (!force && Math.hypot(dx.toDouble(), dy.toDouble()) < DRAG_STEP_PIXELS) return
+    if (Math.abs(dx) < 0.01f && Math.abs(dy) < 0.01f) return
+    val root = capture.dragRoot ?: "dialog"
+    val path = uiPath(root, capture.target)
+    recordUi(
+      RecordedAction.Drag(
+        0,
+        0,
+        root = root,
+        path = path.orEmpty(),
+        fromX = capture.lastLocalX,
+        fromY = capture.lastLocalY,
+        toX = localX,
+        toY = localY,
+        steps = 1,
+      )
+    )
+    capture.lastLocalX = localX
+    capture.lastLocalY = localY
+  }
+
+  /** Which addressable root [target] belongs to and the resolved element; null for unrelated UI. */
+  private class ResolvedUiTarget(val root: String, val target: arc.scene.Element)
+
+  private fun resolveUiTarget(target: arc.scene.Element): ResolvedUiTarget? {
+    val configTable = peroxicore.ponder.input.configTableOf(Vars.control.input.config)
+    if (configTable != null && target.isDescendantOf(configTable)) {
+      return ResolvedUiTarget("config", controlTarget(configTable, target))
+    }
+    val activeDialog = trackedDialogOf(target) ?: return null
+    return ResolvedUiTarget("dialog", controlTarget(activeDialog, target))
+  }
+
+  /** Nearest button/listener element under [target] else [target] itself. */
+  private fun controlTarget(root: arc.scene.Element, target: arc.scene.Element): arc.scene.Element {
+    var probe: arc.scene.Element? = target
+    while (probe != null && probe !== root) {
+      if (probe is arc.scene.ui.Slider) return probe
+      probe = probe.parent
+    }
+    return target
+  }
+
+  /** Structural path of [target] from [root], or null when the element is not reachable by path. */
+  private fun uiPath(rootName: String, target: arc.scene.Element): List<RecordedAction.ClickStep>? {
+    val root =
+      when (rootName) {
+        "config" -> peroxicore.ponder.input.configTableOf(Vars.control.input.config)
+        "dialog" -> trackedDialogOf(target)
+        else -> null
+      } ?: return null
+    val path = structuralPath(root, target)
+    return path?.takeIf { it.isNotEmpty() }
   }
 
   /** 冻结期间直接捕获的 config 改动。 */
@@ -390,7 +560,11 @@ object PonderRecorder {
    * building config table, a Ponder dialog control, or a dialog hosted inside the Ponder world.
    * HUD clicks (resource bar, menus, blocks in the hotbar, ...) are ignored.
    */
-  private fun recordClick(target: arc.scene.Element, stageX: Float, stageY: Float) {
+  private fun recordClick(
+    target: arc.scene.Element,
+    stageX: Float,
+    stageY: Float,
+  ) {
     val configTable = peroxicore.ponder.input.configTableOf(Vars.control.input.config)
     if (configTable != null && target.isDescendantOf(configTable)) {
       val path = structuralPath(configTable, target)
@@ -540,17 +714,9 @@ object PonderRecorder {
       // Forget closed dialogs so a reused singleton (ui.logic, ...) and unrelated later dialogs
       // are tracked accurately.
       trackedDialogs.keys.removeAll { it.scene == null || !it.visible }
-      val children = root.children
-      for (i in 0 until children.size) {
-        val child = children[i]
-        if (child !is arc.scene.ui.Dialog || !child.isModal || !child.visible) continue
-        if (trackedDialogs.containsKey(child)) continue
-        // A modal dialog appearing while the config table is open — or from another tracked
-        // dialog (nested editor dialogs) — belongs to the recorded scene UI.
-        if (uiConfigOpen || trackedDialogs.isNotEmpty()) {
-          trackedDialogs[child] = true
-        }
-      }
+      // Dialogs opened by buildings are embedded inside `PonderDialog.world`, not direct root
+      // children, so walk the whole tree and skip the host Ponder dialog itself.
+      scanDialogs(root)
     }
     val config = Vars.control.input.config
     val shown = config.isShown()
@@ -567,6 +733,23 @@ object PonderRecorder {
       // Closing the config UI happens because the player clicked an item (which triggers
       // `hideConfig()` in the game). Do not record an explicit hide here: the exported scene keeps
       // the config panel visible so its click can be replayed on a live table.
+    }
+  }
+
+  private fun scanDialogs(group: arc.scene.Group) {
+    val children = group.children
+    for (i in children.size - 1 downTo 0) {
+      val child = children[i]
+      if (child !is arc.scene.Group) continue
+      if (child is arc.scene.ui.Dialog) {
+        if (PonderCore.isHostDialog(child)) continue
+        if (child.isModal && child.visible && !trackedDialogs.containsKey(child)) {
+          // A modal dialog appearing while the config table is open — or nested inside a tracked
+          // dialog — belongs to the recorded scene UI.
+          if (uiConfigOpen || trackedDialogs.isNotEmpty()) trackedDialogs[child] = true
+        }
+      }
+      scanDialogs(child)
     }
   }
 
@@ -1159,6 +1342,11 @@ object PonderRecorder {
           clickScreen(action.stageX, action.stageY)
         }
       }
+      is RecordedAction.Drag -> {
+        val target = dragTarget(action.root ?: "dialog", action.path) ?: return
+        (Core.scene as? POCScene)?.highlight(target)
+        ElementInteraction.drag(target, action.fromX, action.fromY, action.toX, action.toY, action.steps)
+      }
     }
   }
 
@@ -1180,6 +1368,18 @@ object PonderRecorder {
         }
     }
     return current
+  }
+
+  /** Resolves the element a recorded drag started on (`config`/`dialog` + child steps). */
+  private fun dragTarget(rootName: String, path: List<RecordedAction.ClickStep>): arc.scene.Element? {
+    val root =
+      when (rootName) {
+        "config" -> PonderCore.input.configElement()
+        "dialog" -> PonderCore.activeDialog()
+        else -> null
+      } ?: return null
+    if (path.isEmpty()) return root
+    return clickTarget(rootName, path)
   }
 
   /** 生成可直接粘贴的 Kotlin DSL 场景代码。 */
@@ -1339,6 +1539,22 @@ object PonderRecorder {
             .append(indent)
             .append("clickScreen(${formatFloat(action.stageX)}, ${formatFloat(action.stageY)})\n")
         }
+      }
+      is RecordedAction.Drag -> {
+        val root = action.root ?: "dialog"
+        out.append(indent).append(root)
+        action.path.forEach { step ->
+          when (step.kind) {
+            "imageButton" -> out.append(".imageButton(${quote(step.text ?: "")})")
+            "textButton" -> out.append(".textButton(${quote(step.text ?: "")})")
+            else -> out.append(".child(${step.index})")
+          }
+        }
+        out
+          .append(".element().drag(")
+          .append("${formatFloat(action.fromX)}, ${formatFloat(action.fromY)}, ")
+          .append("${formatFloat(action.toX)}, ${formatFloat(action.toY)}, ")
+          .append("${action.steps})\n")
       }
     }
   }

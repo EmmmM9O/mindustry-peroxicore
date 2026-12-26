@@ -335,12 +335,15 @@ open class PonderDialog :
   /** Dialogs that were opened while this Ponder window is showing and are embedded in [world]. */
   private val embedded = Seq<Dialog>()
   private val dialogStates = java.util.IdentityHashMap<Dialog, EmbeddedState>()
+  private var unembedding = false
 
   private data class EmbeddedState(
     val style: DialogStyle,
     val centered: Boolean,
     val keepWithinStage: Boolean,
     val fillParent: Boolean,
+    /** Stops the dialog's visibility events from bubbling into the host window. */
+    val visibilityGuard: EventListener,
   )
 
   /**
@@ -357,20 +360,39 @@ open class PonderDialog :
     // `ui.logic`); keep its original style only once, then re-apply the embed.
     val state =
       dialogStates[dialog]
-        ?: EmbeddedState(
-          dialog.style,
-          dialog.isCentered,
-          true,
-          dialog.fillParent,
-        )
+        ?: run {
+          // Visibility events bubble: hiding an embedded dialog would otherwise reach
+          // PonderDialog's own `hidden` listener and recurse back into `hide()`
+          // (StackOverflowError). Stop them at the embedded dialog so the host window's
+          // shown/hidden state is unaffected.
+          val guard =
+            object : EventListener {
+              override fun handle(event: SceneEvent): Boolean {
+                if (event is VisibilityEvent) event.stop()
+                return false
+              }
+            }
+          dialog.addListener(guard)
+          EmbeddedState(
+            dialog.style,
+            dialog.isCentered,
+            true,
+            dialog.fillParent,
+            guard,
+          )
+        }
     dialogStates[dialog] = state
 
-    // Do not paint the full-stage dimming backdrop over the Ponder UI; the world bounds are the
-    // whole dialog now.
-    val original = dialog.style
+    // A `stageBackground` would be painted in stage coordinates over the whole game; the dialog
+    // is hosted in the Ponder world instead. `windowEmpty` (the default Mindustry dialog panel)
+    // is a transparent backdrop meant to sit over the dimmed stage, so give the embedded dialog
+    // its own dark panel background.
+    val original = state.style
     val style =
       DialogStyle().apply {
-        background = original.background
+        // `windowEmpty` is transparent; the dialog relied on the dimmed stage behind it. Give
+        // the embedded window a real panel background so it reads as a dialog.
+        background = original.background?.takeIf { it !== Tex.windowEmpty } ?: Tex.pane
         titleFont = original.titleFont
         titleFontColor = original.titleFontColor
         stageBackground = null
@@ -379,17 +401,23 @@ open class PonderDialog :
     dialog.setCentered(false)
     dialog.setKeepWithinStage(false)
     dialog.setFillParent(false)
-    dialog.setBounds(0f, 0f, max(world.width, 1f), max(world.height, 1f))
     world.addChild(dialog)
     if(!embedded.contains(dialog, true)) embedded.add(dialog)
+    centerEmbedded(dialog)
     dialog.toFront()
     return true
   }
 
+  /** Centres [dialog] inside [world] without stretching it over the whole world. */
+  private fun centerEmbedded(dialog: Dialog) {
+    if (dialog.width <= 0f || dialog.height <= 0f) dialog.pack()
+    val x = ((world.width - dialog.width) / 2f).coerceAtLeast(0f)
+    val y = ((world.height - dialog.height) / 2f).coerceAtLeast(0f)
+    if (dialog.x != x || dialog.y != y) dialog.setPosition(x, y)
+  }
+
   private fun pinEmbedded() {
     if (embedded.size == 0) return
-    val width = max(world.getWidth(), 1f)
-    val height = max(world.getHeight(), 1f)
     for (i in embedded.size - 1 downTo 0) {
       val dialog = embedded[i]
       if (dialog.parent !== world) {
@@ -397,33 +425,53 @@ open class PonderDialog :
         embedded.remove(dialog, true)
         continue
       }
-      if (dialog.width != width || dialog.height != height || dialog.x != 0f || dialog.y != 0f) {
-        dialog.setBounds(0f, 0f, width, height)
-      }
+      centerEmbedded(dialog)
       dialog.toFront()
     }
   }
 
   private fun unembed(dialog: Dialog) {
     val state = dialogStates.remove(dialog) ?: return
+    dialog.removeListener(state.visibilityGuard)
     dialog.setStyle(state.style)
     dialog.setCentered(state.centered)
     dialog.setFillParent(state.fillParent)
     dialog.setKeepWithinStage(state.keepWithinStage)
+    dialog.setBounds(dialog.x, dialog.y, dialog.width, dialog.height)
   }
 
-  /** Restores every embedded dialog and forgets them; called when this window closes. */
-  private fun unembedAll() {
-    for (dialog in embedded) {
-      // `hide()` fires the hidden listeners (e.g. LogicDialog applies its edited code) and then
-      // removes the dialog; restore the original style first so a later show behaves normally.
-      unembed(dialog)
-      dialog.hide()
-      dialog.clearActions()
-      if (dialog.parent === world) world.removeChild(dialog)
+  /**
+   * Restores every embedded dialog and forgets them; called when this window closes or the scene
+   * ends. Also removes them from the world so a finished scene never leaves a dialog behind.
+   */
+  fun clearEmbeddedDialogs() {
+    if (unembedding) return
+    unembedding = true
+    try {
+      val dialogs = embedded.toList()
+      val states = java.util.IdentityHashMap(dialogStates)
+      embedded.clear()
+      dialogStates.clear()
+      for (dialog in dialogs) {
+        val state = states[dialog]
+        if (state != null) {
+          dialog.setStyle(state.style)
+          dialog.setCentered(state.centered)
+          dialog.setFillParent(state.fillParent)
+          dialog.setKeepWithinStage(state.keepWithinStage)
+        }
+        // `hide()` fires the hidden listeners (e.g. CanvasEditDialog saves its pixels, LogicDialog
+        // applies its edited code) and schedules a fade-out removal; cancel the action and remove
+        // synchronously so the dialog is gone at the end of the scene. Keep the visibility guard
+        // attached until afterwards so the event cannot bubble into PonderDialog.onHidden.
+        dialog.hide()
+        dialog.clearActions()
+        state?.let { dialog.removeListener(it.visibilityGuard) }
+        if (dialog.parent === world) world.removeChild(dialog)
+      }
+    } finally {
+      unembedding = false
     }
-    embedded.clear()
-    dialogStates.clear()
   }
 
   override fun act(delta: Float) {
@@ -447,7 +495,7 @@ open class PonderDialog :
   }
 
   fun onHidden() {
-    unembedAll()
+    clearEmbeddedDialogs()
     PonderCore.endDialog()
     display = false
   }
