@@ -22,6 +22,16 @@ object ElementInteraction{
   const val DEFAULT_POINTER = 0
 
   /**
+   * 舞台坐标 → [POCScene.touchDown] / [POCScene.touchDragged] / [POCScene.touchUp] 接受的屏幕坐标。
+   *
+   * 输入的屏幕坐标与 `Core.input.mouse()` 一致（原点左下、y 向上），和 `viewport.project` 互逆；
+   * `Scene.stageToScreenCoordinates` 会把 y 翻成左上原点，不能直接拿来喂给 `touchDown`
+   * （那会让模拟点击落到上下镜像的位置，被模态对话框吞掉）。
+   */
+  private fun screenOf(scene: Scene, stage: Vec2, out: Vec2): Vec2 =
+    scene.getViewport().project(out.set(stage))
+
+  /**
    * 在 [element] 的中心模拟一次点击。
    *
    * 先让场景按屏幕坐标命中目标，走完整的 touchDown / touchUp；如果这一点上命中的不是
@@ -58,7 +68,7 @@ object ElementInteraction{
   ): Boolean{
     val scene = element.scene ?: return false
     val stage = element.localToStageCoordinates(Tmp.v1.set(x, y))
-    val screen = scene.stageToScreenCoordinates(Tmp.v2.set(stage))
+    val screen = screenOf(scene, stage, Tmp.v2)
     val screenX = Math.round(screen.x)
     val screenY = Math.round(screen.y)
 
@@ -95,9 +105,9 @@ object ElementInteraction{
   ): Boolean{
     val scene = element.scene ?: return false
 
-    /** 元素局部坐标 → 屏幕坐标（左上原点、y 向下，与输入事件一致）。 */
+    /** 元素局部坐标 → 输入事件用的屏幕坐标。 */
     fun screen(localX: Float, localY: Float): Vec2 =
-      scene.stageToScreenCoordinates(element.localToStageCoordinates(Tmp.v1.set(localX, localY)))
+      screenOf(scene, element.localToStageCoordinates(Tmp.v1.set(localX, localY)), Tmp.v2)
 
     val start = screen(fromX, fromY)
     val down = scene.touchDown(Math.round(start.x), Math.round(start.y), pointer, KeyCode.mouseLeft)
