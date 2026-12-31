@@ -23,7 +23,7 @@ import peroxicore.util.handler.*
 )
 @ImportPeroxiCore
 class PeroxiCore : POMod() {
-  companion object {
+  companion object : POModCompanion() {
     var debug = Log.level == Log.LogLevel.debug || Core.settings.getBool("peroxicore-debug", false)
 
     /**
@@ -50,9 +50,7 @@ class PeroxiCore : POMod() {
 
     lateinit var debugTools: DebugTools
 
-    lateinit var input: PeroxiCoreInput
-    
-    lateinit var mod: Mods.LoadedMod
+    lateinit var input: PeroxiCoreInput 
   }
 
   init {
@@ -75,7 +73,7 @@ class PeroxiCore : POMod() {
     log.info { "Peroxicore Load" }
 
     Events.on(EventType.FileTreeInitEvent::class.java) {
-      mod = this.modState
+      setup(this)
     }
 
     Events.on(EventType.ClientLoadEvent::class.java) {

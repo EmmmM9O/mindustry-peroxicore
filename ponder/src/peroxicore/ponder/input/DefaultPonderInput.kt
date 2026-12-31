@@ -251,6 +251,9 @@ class DefaultPonderInput : PonderInput {
         Draw.reset()
       }
     }
+    // World-space click indicators (`at(x, y).clickIndicator()`) are drawn after the config
+    // overlay at the same Layer.overlayUI pass, in the Ponder world's camera projection.
+    PonderCore.drawClickIndicators()
   }
 
   override fun validPlace(

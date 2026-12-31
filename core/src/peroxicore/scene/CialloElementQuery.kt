@@ -88,6 +88,14 @@ class CialloElementQuery(
   }
 
   companion object {
+    private fun numberValue(value: CialloValue): Float? =
+      when (value) {
+        is CialloInt -> value.value.toFloat()
+        is CialloFloat -> value.value
+        is CialloTime -> value.ticks
+        else -> null
+      }
+
     private fun intArg(name: String, args: List<CialloValue>): Int {
       if (args.size != 1) throw CialloRuntimeException("'$name' expects 1 argument")
       return when (val value = args[0]) {
@@ -129,6 +137,18 @@ class CialloElementQuery(
           val label = args.getOrNull(0)?.let { (it as? CialloStr)?.value }
           val side = args.getOrNull(1)?.let { (it as? CialloStr)?.value } ?: "auto"
           element.resolve()?.let { (Core.scene as? POCScene)?.highlight(it, label = label, labelSide = side) }
+          CialloNil.INSTANCE
+        }
+        "clickIndicator" -> {
+          // `config child 5 clickIndicator()` — plays the click-indicator sprite on the element,
+          // matching Element.clickIndicator from the Ponder scene surface.
+          val hold = args.getOrNull(0)?.let { numberValue(it) } ?: 0.12f
+          val fade = args.getOrNull(1)?.let { numberValue(it) } ?: 0.9f
+          val size = args.getOrNull(2)?.let { numberValue(it) } ?: 48f
+          val anchor = args.getOrNull(3)?.let { (it as? CialloStr)?.value } ?: "center"
+          element.resolve()?.let {
+            (Core.scene as? POCScene)?.clickIndicator(it, hold = hold, fade = fade, size = size, anchor = anchor)
+          }
           CialloNil.INSTANCE
         }
         "label" -> {

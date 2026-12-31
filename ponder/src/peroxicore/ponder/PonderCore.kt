@@ -2,7 +2,9 @@ package peroxicore.ponder
 
 import arc.*
 import arc.files.*
+import arc.graphics.*
 import arc.graphics.g2d.*
+import arc.math.*
 import arc.scene.*
 import arc.struct.*
 import arc.util.*
@@ -12,6 +14,7 @@ import mindustry.content.*
 import mindustry.core.*
 import mindustry.game.*
 import mindustry.gen.*
+import mindustry.graphics.*
 import mindustry.net.*
 import mindustry.ui.*
 import mindustry.world.*
@@ -115,6 +118,76 @@ object PonderCore : ApplicationListener, TimelineContext {
   val renderScl = 0.9f
 
   var ponderEnv = false
+
+  /** 世界坐标上的点击指示动画（`at(x, y).clickIndicator()`），由 [update] 推进、渲染时绘制。 */
+  private val clickIndicators = Seq<WorldClickIndicator>()
+
+  /**
+   * 在演示世界坐标 ([worldX], [worldY]) 处播放一次点击指示动画。
+   *
+   * 同一个点重复调用只刷新计时，不叠加；返回的 [WorldClickIndicator] 支持 `onFinish`。
+   */
+  fun clickIndicator(
+    worldX: Float,
+    worldY: Float,
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    size: Float = Vars.tilesize * 3f,
+    interp: Interp = Interp.smooth,
+    onFinish: (() -> Unit)? = null,
+  ): WorldClickIndicator {
+    val existing = clickIndicators.find { it.x == worldX && it.y == worldY }
+    if (existing != null) {
+      existing.elapsed = 0f
+      existing.color.set(color)
+      existing.hold = hold
+      existing.fade = fade
+      existing.size = size
+      existing.interp = interp
+      if (onFinish != null) existing.onFinish(onFinish)
+      return existing
+    }
+    val indicator = WorldClickIndicator(worldX, worldY, Color(color), hold, fade, size, interp)
+    if (onFinish != null) indicator.onFinish(onFinish)
+    clickIndicators.add(indicator)
+    return indicator
+  }
+
+  /** 提前结束某个点的点击指示（立刻消失）。 */
+  fun clearClickIndicator(indicator: WorldClickIndicator): Boolean {
+    indicator.notifyFinished()
+    return clickIndicators.remove(indicator, true)
+  }
+
+  /** 结束所有世界点击指示。 */
+  fun clearClickIndicators() {
+    for (indicator in clickIndicators) indicator.notifyFinished()
+    clickIndicators.clear()
+  }
+
+  /** 推进世界点击指示并按 delta 摘掉播完的；时间按秒计，跟随场景速度。 */
+  private fun updateClickIndicators(deltaTicks: Float) {
+    if (clickIndicators.isEmpty) return
+    val delta = deltaTicks / Time.toSeconds
+    for (i in clickIndicators.size - 1 downTo 0) {
+      val indicator = clickIndicators[i]
+      indicator.update(delta)
+      if (indicator.finished) {
+        indicator.notifyFinished()
+        clickIndicators.remove(i)
+      }
+    }
+  }
+
+  /** 在世界渲染阶段绘制所有点击指示（由 [PonderRenderer] 在相机投影下调用）。 */
+  fun drawClickIndicators() {
+    if (clickIndicators.isEmpty) return
+    for (i in 0 until clickIndicators.size) {
+      clickIndicators[i].draw()
+    }
+    Draw.color()
+  }
 
   /** 演示界面是否已创建并正在显示。 */
   val displaying: Boolean
@@ -296,6 +369,7 @@ object PonderCore : ApplicationListener, TimelineContext {
   fun beginScene(scene: PonderScene) {
     currentTick = 0f
     speed = 1f
+    clearClickIndicators()
     if (this::ponder.isInitialized) ponder.clearEmbeddedDialogs()
     notifyExecutionLine(null)
     scene.timeline.create()
@@ -336,6 +410,7 @@ object PonderCore : ApplicationListener, TimelineContext {
 
   fun endScene() {
     val current = scene ?: return
+    clearClickIndicators()
     if (this::ponder.isInitialized) ponder.clearEmbeddedDialogs()
     begin()
     current.timeline.end()
@@ -449,6 +524,7 @@ object PonderCore : ApplicationListener, TimelineContext {
 
       timeline.update()
     }
+    updateClickIndicators(Time.delta)
     updateTasks()
     ponderer?.apply {
       x = 16f

@@ -385,6 +385,7 @@ class CialloSceneScope(
         "frame" to "frame(time: Float|Time) { ... }",
         "config" to "config child 5 child 5 click()",
         "dialog" to "dialog child 5 click()",
+        "clickIndicator" to "at(4, 4).clickIndicator()",
         "label" to "ui(\"next\") label \"说明\"",
         "delay" to "delay(5s) then { ... }",
         "await" to "await 5s",

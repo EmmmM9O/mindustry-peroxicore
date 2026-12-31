@@ -267,6 +267,42 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     unit().label(info, duration, flags)
   }
 
+  /**
+   * 在地图上的这个点播放一次点击指示动画：画出 `ponder/click` 点击贴图，保持后淡出。
+   *
+   * 坐标是 tile 坐标（与 `build` / `label` 的 `at(x, y)` 一致），贴图中心落在该格中心；
+   * [size] 是世界单位大小。返回的 Promise 在指示播完后 resolve，可以直接串
+   * `then { ... }`；跳到标记的快速播放阶段不显示，直接 resolve。
+   *
+   * 例：`at(4, 4).clickIndicator() then { at(4, 4).build @Blocks.duo }`。
+   */
+  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "24f"])
+  fun Point.clickIndicator(
+    color: Color = Pal.accent,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    size: Float = 24f,
+  ): Promise<Self, Point> {
+    val promise = Promise<Self, Point>()
+    if (jump) {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+      return promise
+    }
+    val finish = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+    }
+    PonderCore.clickIndicator(
+      x * Vars.tilesize + Vars.tilesize / 2f,
+      y * Vars.tilesize + Vars.tilesize / 2f,
+      color,
+      hold,
+      fade,
+      size,
+      onFinish = finish,
+    )
+    return promise
+  }
+
   fun speed(value: Float) {
     this.speed = value
   }
@@ -656,6 +692,40 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
       finish()
     } else {
       scene.label(this, text, color, hold, fade, side, onFinish = finish)
+    }
+    return promise
+  }
+
+  /**
+   * 在自己身上播放一次点击指示动画（`ponder/click` 贴图），返回 Promise，播完淡出后 resolve。
+   *
+   * 与 [Element.highlight] 的提醒语义一致（[hold] 保持、[fade] 淡出、`jump` 时直接 resolve），
+   * 但画的是点击贴图而不是描框；贴图跟随元素当前边界，[anchor] 指定落在元素内的方位
+   * （`center` / `top` / `bottom` / `left` / `right` / `topLeft` ...），[size] 是 UI 大小。
+   *
+   * 例：`ui("next").clickIndicator()`；`config child 5 clickIndicator()`。
+   */
+  @ToAction(defaults = ["0.12f", "0.9f", "48f", "\"center\"", "mindustry.graphics.Pal.accent"])
+  fun Element.clickIndicator(
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    size: Float = 48f,
+    anchor: String = "center",
+    color: Color = Pal.accent,
+  ): Promise<Self, Element> {
+    val promise = Promise<Self, Element>()
+    if (jump) {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+      return promise
+    }
+    val finish = {
+      promise.resolve(this@WorldPonderActionScopeTemplate as Self, this)
+    }
+    val scene = Core.scene as? POCScene
+    if (scene == null) {
+      finish()
+    } else {
+      scene.clickIndicator(this, hold, fade, size, anchor, color, onFinish = finish)
     }
     return promise
   }

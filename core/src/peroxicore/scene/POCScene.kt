@@ -139,6 +139,7 @@ class POCScene : Scene{
   /** Hit element per pointer at touchDown, so drag/up are observed even without a touch focus. */
   private val observerTargets = arrayOfNulls<Element>(20)
   private val highlights = Seq<ElementHighlight>()
+  private val clickIndicators = Seq<ElementClickIndicator>()
   private val keepOnTop = Seq<Element>()
 
   /**
@@ -289,6 +290,63 @@ class POCScene : Scene{
   }
 
   /**
+   * 给 [element] 播放一次"点击指示"动画：在元素上画 `ponder/click` 点击贴图，
+   * 瞬间亮起、保持 [hold] 秒后在 [fade] 秒内淡出。
+   *
+   * 语义与 [highlight] 一致（同一元素重复调用只刷新计时，不叠加；元素移动时贴图跟随；
+   * 由本场景在 [act] 里推进、在 [draw] 的最后统一渲染），返回的 [ElementClickIndicator]
+   * 与高亮一样支持 `onFinish`。
+   *
+   * [anchor] 决定贴图在元素边界内的方位：`center`（默认）/ `top` / `bottom` / `left` /
+   * `right` / `topLeft` / `topRight` / `bottomLeft` / `bottomRight`。
+   */
+  @JvmOverloads
+  fun clickIndicator(
+    element: Element,
+    hold: Float = 0.12f,
+    fade: Float = 0.9f,
+    size: Float = 48f,
+    anchor: String = "center",
+    color: Color = Pal.accent,
+    interp: Interp = Interp.smooth,
+    onFinish: (() -> Unit)? = null,
+  ): ElementClickIndicator{
+    val existing = findClickIndicator(element)
+    if(existing != null){
+      existing.elapsed = 0f
+      existing.hold = hold
+      existing.fade = fade
+      existing.size = size
+      existing.anchor = anchor
+      existing.color.set(color)
+      existing.interp = interp
+      if(onFinish != null) existing.onFinish(onFinish)
+      return existing
+    }
+    val indicator = ElementClickIndicator(element, hold, fade, size, anchor, Color(color), interp)
+    if(onFinish != null) indicator.onFinish(onFinish)
+    clickIndicators.add(indicator)
+    return indicator
+  }
+
+  /** 正在播放点击指示的 [element]，没有则返回 null。 */
+  fun findClickIndicator(element: Element): ElementClickIndicator? =
+    clickIndicators.find { it.element === element }
+
+  /** 提前结束某个元素的点击指示（立刻消失，不播完淡出）。 */
+  fun clearClickIndicator(element: Element): Boolean{
+    val indicator = findClickIndicator(element) ?: return false
+    indicator.notifyFinished()
+    return clickIndicators.remove(indicator, true)
+  }
+
+  /** 结束所有点击指示。 */
+  fun clearClickIndicators(){
+    for(indicator in clickIndicators) indicator.notifyFinished()
+    clickIndicators.clear()
+  }
+
+  /**
    * 模拟点击 [element]，走真实输入链路（见 [ElementInteraction.click]）。
    *
    * @return 事件被处理（或在无法命中时退回了 `fireClick`）。
@@ -426,6 +484,7 @@ class POCScene : Scene{
     // 统一在最后画：高亮是舞台空间的框，理应压在所有界面元素之上。
     // 注意这里不重置投影——`root.draw()` 之后批次仍是场景的舞台投影，正好直接拿来用。
     drawHighlights()
+    drawClickIndicators()
     Draw.flush()
   }
 
@@ -442,6 +501,19 @@ class POCScene : Scene{
     }
   }
 
+  /** 推进所有点击指示并丢掉已播完的；每帧一次。 */
+  private fun updateClickIndicators(delta: Float){
+    if(clickIndicators.isEmpty) return
+    for(i in clickIndicators.size - 1 downTo 0){
+      val indicator = clickIndicators[i]
+      indicator.update(delta)
+      if(indicator.finished){
+        indicator.notifyFinished()
+        clickIndicators.remove(i)
+      }
+    }
+  }
+
   /**
    * 在 UI 之上统一渲染高亮。
    *
@@ -453,6 +525,14 @@ class POCScene : Scene{
     if(highlights.isEmpty) return
     for(i in 0 until highlights.size){
       highlights[i].draw()
+    }
+  }
+
+  /** 在 UI 之上统一渲染点击指示贴图（画在普通高亮之后，压在最上面）。 */
+  private fun drawClickIndicators(){
+    if(clickIndicators.isEmpty) return
+    for(i in 0 until clickIndicators.size){
+      clickIndicators[i].draw()
     }
   }
 
@@ -509,6 +589,7 @@ class POCScene : Scene{
 
     root.act(delta)
     updateHighlights(delta)
+    updateClickIndicators(delta)
     for(i in 0 until keepOnTop.size){
       val element = keepOnTop[i]
       val parent = element.parent ?: continue
@@ -926,6 +1007,7 @@ class POCScene : Scene{
   override fun clear(){
     unfocusAll()
     clearHighlights()
+    clearClickIndicators()
     root.clear()
   }
 
