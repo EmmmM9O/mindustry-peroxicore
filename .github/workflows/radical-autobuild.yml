@@ -3,6 +3,8 @@ name: Radical Autobuild
 on:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       logLevel:
@@ -12,42 +14,97 @@ on:
         type: choice
         options: [ info, warning, debug ]
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
+permissions:
+  contents: read
 
+env:
+  MOD_VERSION: ${{ github.run_number }}
+  GRADLE_LOG: ${{ inputs.logLevel == 'debug' && '--debug' || inputs.logLevel == 'info' && '--info' || '--warn' }}
+
+jobs:
+  windows-native:
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
+      - name: Read LWJGL version
+        id: lwjgl
+        shell: pwsh
+        run: |
+          $versions = Get-Content buildSrc/src/main/kotlin/Version.kt -Raw
+          if ($versions -notmatch 'const val lwjgl = "(\d+\.\d+\.\d+)"') { throw 'Missing LWJGL version' }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v7
+        with:
+          repository: LWJGL/lwjgl3
+          ref: ${{ steps.lwjgl.outputs.version }}
+          path: lwjgl3
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          cache: 'gradle'
+      - name: Build LWJGL Windows x64 natives
+        shell: pwsh
+        run: |
+          if (!(Get-Command ant -ErrorAction SilentlyContinue)) { choco install ant -y --no-progress }
+          ./lwjgl/csrc/build-lwjgl-windows.ps1 -Source ./lwjgl3 -Version ${{ steps.lwjgl.outputs.version }}
+      - name: Generate bindings and build Windows x64 JNI and SoLoud libraries
+        shell: cmd
+        run: call gradlew.bat :lwjgl:compileWindowsX64 :lwjgl:compileSoloudWindowsX64 -PBUILD_NATIVE=true --console=plain %GRADLE_LOG%
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peroxicore-windows-x64
+          path: |
+            lwjgl/build/windows-x64/**/*.dll
+            lwjgl/build/windows-x64/**/*.dll.sha1
+          if-no-files-found: error
+
+  build:
+    needs: windows-native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: peroxicore-windows-x64
+          path: windows-natives
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
           java-version: '25'
           distribution: 'temurin'
-          java-package: 'jdk+jmods'
           cache: 'gradle'
 
-      - name: Set version
+      - name: Build mod packages
         run: |
-          VERSION="${{ github.run_number }}"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "Version: $VERSION"
+          test -s windows-natives/peroxicore.dll
+          test -s windows-natives/audio/soloud.dll
+          chmod +x ./gradlew
+          ./gradlew deployAll --console=plain "$GRADLE_LOG" -PwindowsNatives="$PWD/windows-natives"
+          test -s build/deploy/peroxicore-lwjgl-desktop.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peroxicore-mods
+          path: build/deploy/*.jar
+          if-no-files-found: error
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
-
-      - name: Build JAR
-        run: ./gradlew deployAll
-        env:
-          MOD_VERSION: ${{ env.VERSION }}
-
+  release:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: peroxicore-mods
+          path: build/deploy
       - name: Release Radical
         uses: ncipollo/release-action@v1
         with:
           tag: radical
-          name: Radical ${{ env.VERSION }}
+          name: Radical ${{ env.MOD_VERSION }}
           body: |
             ## Radical Build
 
@@ -58,10 +115,10 @@ jobs:
 
             ### Build Info / 构建信息
 
-            - **Version / 版本**: `${{ env.VERSION }}`
+            - **Version / 版本**: `${{ env.MOD_VERSION }}`
             - **Commit / 提交**: [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
             - **Branch / 分支**: `${{ github.ref_name }}`
-            - **Built at / 构建时间**: ${{ github.event.repository.updated_at }}
+            - **Build / 构建记录**: [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
 
             ### Notes / 说明
 

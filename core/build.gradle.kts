@@ -26,7 +26,10 @@ dependencies {
 
   // CialloInterpreter is part of the public API (CialloNameResolver takes one), so the
   // ANTLR runtime types it extends must be on a consumer's compile classpath.
-  api("com.strumenta:antlr-kotlin-runtime:${Versions.antlr}")
+  api("com.strumenta:antlr-kotlin-runtime:${Versions.antlr}") {
+    // Use the same Kotlin runtime as the compiler and kotlin-reflect above.
+    exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+  }
   implementation("org.jline:jline:${Versions.jline}")
 }
 

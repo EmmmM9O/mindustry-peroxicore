@@ -4,6 +4,7 @@ import java.nio.*
 import org.lwjgl.system.*
 import org.lwjgl.system.linux.*
 import org.lwjgl.system.linux.DynamicLinkLoader.*
+import org.lwjgl.system.windows.*
 
 abstract class PLibrary(val name: String, val address: Long) {
   abstract fun path(): String?
@@ -11,6 +12,21 @@ abstract class PLibrary(val name: String, val address: Long) {
   abstract fun functionAddress(functionName: ByteBuffer): Long
 
   abstract fun free()
+}
+
+class PWindowsLibrary private constructor(
+  private val library: WindowsLibrary,
+) : PLibrary(library.name, library.address()) {
+  constructor(name: String) : this(WindowsLibrary(name))
+
+  constructor(name: String, handle: Long) : this(WindowsLibrary(name, handle))
+
+  override fun path(): String? = library.path
+
+  override fun functionAddress(functionName: ByteBuffer): Long =
+    library.getFunctionAddress(functionName)
+
+  override fun free() = library.free()
 }
 
 class PLinuxLibrary : PLibrary {
