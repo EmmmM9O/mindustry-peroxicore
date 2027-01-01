@@ -1,10 +1,12 @@
 package peroxicore.lwjgl
 
-import arc.util.Log
+import arc.*
+import arc.util.*
 import java.io.*
 import java.net.*
 import java.nio.channels.*
 import java.util.function.*
+import mindustry.game.*
 import org.lwjgl.system.*
 import org.lwjgl.system.Library as LLibrary
 import universe.util.reflect.*
@@ -18,8 +20,13 @@ object Library {
 
   val mapLibraryName: Platform.(String) -> String = accessMethod1("mapLibraryName")
 
+  private val windowsLibraries = mutableMapOf<String, PLibrary>()
+
   init {
     this.loadSystem("peroxicore", "peroxicore")
+    if (Platform.get() == Platform.WINDOWS) {
+      Events.on(EventType.DisposeEvent::class.java) { freeWindowsLibraries() }
+    }
   }
 
   fun loadSystem(module: String, name: String) {
@@ -27,27 +34,64 @@ object Library {
     val libName = Platform.get().mapLibraryName(name)
     val bundled = getBundledPath(module, libName)
     val url = this.javaClass.classLoader.getResource(bundled)
+      ?: throw UnsatisfiedLinkError("Missing bundled native library: $bundled")
     sload(name, libName, url, load).use {
-      if (loadSystemFromLibraryPath(load, Library::class.java, module, libName, true)) {}
+      if (!loadSystemFromLibraryPath(load, Library::class.java, module, libName, true)) {
+        throw UnsatisfiedLinkError("Failed to load bundled native library: $bundled")
+      }
     }
   }
 
-  // load a already loaded in apk
+  // Reopen a library already loaded by the host.
+  @Synchronized
   fun loadFind(name: String) {
-    val libName = Platform.get().mapLibraryName(name)
-    val path = LibraryUtil.findLibpath("($libName)")
+    val platform = Platform.get()
+    val libName =
+      if (platform == Platform.WINDOWS && SharedLibraryLoader.isLoaded(name)) {
+        SharedLibraryLoader().mapLibraryName(name)
+      } else platform.mapLibraryName(name)
+    val pattern =
+      if (platform == Platform.WINDOWS) windowsLibraryPattern(libName) else "($libName)"
+    val path = LibraryUtil.findLibpath(pattern)
+    if (path == null) {
+      Log.err("Could not find loaded library: $libName")
+      return
+    }
+    if (path in windowsLibraries) return
     Log.info("Try Load $libName")
     try {
-      createGlobalLibrary(path)
+      val library = createGlobalLibrary(path)
+      if (platform == Platform.WINDOWS) windowsLibraries[path] = library
       Log.info("Loaded from $path")
     } catch (error: Throwable) {
       Log.err("Load Fail", error)
     }
   }
 
-  fun createGlobalLibrary(name: String): PLibrary {
-    return PLinuxLibrary(name)
+  @Synchronized
+  private fun freeWindowsLibraries() {
+    for ((path, library) in windowsLibraries) {
+      try {
+        library.free()
+      } catch (error: RuntimeException) {
+        Log.err("Failed to release $path", error)
+      }
+    }
+    windowsLibraries.clear()
   }
+
+  // Match the exact DLL filename using the native POSIX extended regex syntax.
+  private fun windowsLibraryPattern(name: String) = buildString {
+    append("""[\\/]""")
+    for (ch in name) {
+      if (ch in """\.^$|()[{*+?""") append('\\')
+      append(ch)
+    }
+    append('$')
+  }
+
+  fun createGlobalLibrary(name: String): PLibrary =
+    if (Platform.get() == Platform.WINDOWS) PWindowsLibrary(name) else PLinuxLibrary(name)
 
   @JvmStatic
   fun initialize() {

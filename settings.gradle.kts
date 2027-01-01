@@ -23,5 +23,6 @@ include(
   ":lwjgl:font",
   ":lwjgl:natives",
   ":lwjgl:natives:natives-android",
+  ":lwjgl:natives:natives-desktop",
 //  ":embed",
 )

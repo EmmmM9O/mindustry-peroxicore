@@ -22,4 +22,5 @@ dependencies {
   kotlinCompilerPluginClasspath(project(":compiler-plugin"))
 
   "shadowAndroid"(lwjglFont)
+  "shadowJvm"("${Library.lwjglVersion("freetype")}:natives-windows")
 }
