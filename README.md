@@ -26,13 +26,8 @@ PeroxiCore — the Kotlin vanguard leading Mindustry modding into new frontiers.
 | `compiler-plugin` | A K2 compiler plugin (FIR + IR).                                                                                                                                |
 | `core`            | Core module.                                                                                                                                                    |
 | `ponder`          | [Ponder](https://create.fandom.com/wiki/Ponder) style in-game scenes: a declarative DSL for building, animating and explaining a block inside the running game. |
-
-### Planned
-
-| Module     | Description                                                            |
-|------------|------------------------------------------------------------------------|
-| `lwjgl`    | A lwjgl module.                                                        |
-| `graphics` | Higher-level graphics and shader abstractions built on top of `lwjgl`. |
+| `lwjgl`           | LWJGL module. Supports Android and desktop.                                                                                                                     |
+| `lwjgl-font`      | Full FreeType and HarfBuzz support with ligature rendering, integrated with core's CodeArea.                                                                     |
 
 ---
 
@@ -85,9 +80,9 @@ class MyMod : Mod() {
 
 Adding `@ImportPeroxiCore` on a mod class emits a `peroxicore.json` marker. When the game
 loads a
-mod carrying that marker, `PXCPlatform` hands it an isolated class loader instead of the
-calling
-parent.
+mod carrying that marker, `PXCPlatform` gives it an isolated class loader that prefers
+classes
+loaded inside peroxide instead of reusing the calling parent.
 
 ```kotlin
 @ModConfig(name = "mycore")
@@ -153,13 +148,27 @@ PonderJava.register(
         });
   });
 ```
+Or Ciallo
+Ciallo is an untyped scripting language embedded in `core`, one statement per line: each statement is a chain such as `build @Blocks.duo at(4, 3) config null`.
+`@x` is a lazily resolved name literal, `@x local/mount/set` defines and assigns variables, and time literals follow `1s = 60t`.
+A Ponder scene can be described in Ciallo like this:
+```
+target @Blocks.itemSource
+tag "blocks"
+duration 10s
+world(11, 11) {
+  fillFloor @Blocks.stone
+}
 
-Positions read as `(x at y)`, regions as `(range by range)` — see `PositionDsl` for the
-full set.
-The scene runs in a sandboxed copy of the world (`PonderGroups` swaps every `Groups` table
-plus
-`freeQueue`), so it never touches the player's actual save.
+frame(1s) {
+  at(5, 5) build @Blocks.itemSource
+  build @Blocks.duo config @Items.copper at(5, 8)
+}
 
+frame(2s) {
+  at(5, 5).showConfig()
+}
+```
 
 ---
 
@@ -176,7 +185,6 @@ plus
 - **TODO**: A written guide covering the module layout, the annotation pipeline and the
   Ponder DSL
   is still being worked on.
-- **TODO**: The Java-facing API docs are not generated yet.
 
 ---
 

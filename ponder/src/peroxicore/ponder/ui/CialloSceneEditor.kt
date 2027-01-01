@@ -254,7 +254,6 @@ class CialloSceneEditor : PMobileDialog("Ciallo 思索场景") {
 
       frame(1s) {
         at(2, 5) build @Blocks.itemSource
-        at(5, 5).showConfig()
       }
       """.trimIndent() + "\n"
   }

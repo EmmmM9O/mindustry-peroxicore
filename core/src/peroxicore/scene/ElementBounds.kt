@@ -20,10 +20,6 @@ import peroxicore.gen.*
  * 涉及两个坐标系：
  * - 舞台坐标：原点在左下、y 向上，与 [Element.x] / [Element.y] 一致；
  * - 屏幕坐标：原点在左上、y 向下，与 [Scene.stageToScreenCoordinates] 及输入事件一致。
- *
- * 尺寸取自元素自身（未布局时为 0 则退回首选尺寸），位置取左下角在舞台坐标中的位置——
- * 与 `tmp/mod-tools` 的 `TopGroup.drawFocus` 一致。祖先的旋转/缩放不会换算进尺寸，
- * 但常规 UI 都是轴对齐的，这种情况下结果就是精确的。
  */
 object ElementBounds{
   /**

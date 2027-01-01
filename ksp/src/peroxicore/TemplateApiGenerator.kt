@@ -73,6 +73,17 @@ class TemplateApiProcessor(
         )
       }
     }
+    templates.forEach { template ->
+      if (annotationStringArg(template, Annotations.TemplateDoc, "dir").isEmpty()) return@forEach
+      try {
+        generateMarkdown(template)
+      } catch (e: Exception) {
+        logger.error(
+          "Failed to generate documentation for ${template.simpleName.asString()}: ${e.message}",
+          template,
+        )
+      }
+    }
     return emptyList()
   }
 
@@ -197,10 +208,33 @@ class TemplateApiProcessor(
   }
 
   /**
-   * Documentation for a template function: the annotation's `doc` argument when present,
-   * otherwise the function's KDoc.
+   * Documentation for a template function: [peroxicore.annotations.ApiDoc] fields when present,
+   * otherwise the legacy annotation `doc` argument, otherwise the function's KDoc.
    */
   private fun functionDoc(function: KSFunctionDeclaration): String {
+    val structured = structuredFor(function)
+    if (structured != null) return kdocText(structured, function)
+    val own = ownFunctionDoc(function)
+    if (own.isNotEmpty()) return own
+    val sibling = siblingDocumentedFunction(function) ?: return ""
+    return ownFunctionDoc(sibling)
+  }
+
+  /** `@ApiDoc` on [function] itself, or on a documented overload with the same name. */
+  private fun structuredFor(function: KSFunctionDeclaration): StructuredDoc? {
+    val own = structuredDoc(function)
+    if (own != null && !own.isEmpty) return own
+    val sibling = siblingDocumentedFunction(function) ?: return null
+    val siblingDoc = structuredDoc(sibling)
+    return if (siblingDoc != null && !siblingDoc.isEmpty) siblingDoc else null
+  }
+
+  /** Documentation written directly on [function]: `@ApiDoc`, the action `doc` argument or KDoc. */
+  private fun ownFunctionDoc(function: KSFunctionDeclaration): String {
+    val structured = structuredDoc(function)
+    if (structured != null && !structured.isEmpty) {
+      return kdocText(structured, function)
+    }
     val annotated =
       when {
         function.hasAnnotation(Annotations.ActionEnd) ->
@@ -212,9 +246,118 @@ class TemplateApiProcessor(
     return annotated.ifBlank { function.docString?.trim().orEmpty() }.trim()
   }
 
+  /** Keeps only the documented parameters [function] actually accepts. */
+  private fun filterParams(
+    params: List<String>,
+    function: KSFunctionDeclaration,
+  ): List<String> {
+    val names = function.parameters.mapNotNull { it.name?.asString() }.toSet()
+    return params.filter { it.substringBefore(':', "").trim() in names }
+  }
+
+  /**
+   * Another overload of [function]'s name with its own documentation.
+   *
+   * Templates declare many overloads of the same action (`build(block, rotation, ...)`); writing
+   * the `@ApiDoc` on one of them documents the whole group.
+   */
+  private fun siblingDocumentedFunction(function: KSFunctionDeclaration): KSFunctionDeclaration? {
+    val name = function.simpleName.asString()
+    val parent = function.parentDeclaration as? KSClassDeclaration ?: return null
+    return parent.declarations
+      .filterIsInstance<KSFunctionDeclaration>()
+      .firstOrNull { it !== function && it.simpleName.asString() == name && hasOwnDoc(it) }
+  }
+
+  /** The parsed [peroxicore.annotations.ApiDoc] fields of [function], or `null` without one. */
+  private class StructuredDoc(
+    val summary: String,
+    val params: List<String>,
+    val returns: String,
+    val exampleKt: String,
+    val exampleCiallo: String,
+  ) {
+    val isEmpty: Boolean
+      get() = summary.isEmpty() && params.isEmpty() && returns.isEmpty()
+  }
+
+  private fun structuredDoc(function: KSFunctionDeclaration): StructuredDoc? {
+    val annotation = annotation(function, Annotations.ApiDoc) ?: return null
+    fun value(name: String): String =
+      annotation.arguments.firstOrNull { it.name?.asString() == name }?.value as? String ?: ""
+    val params =
+      when (val raw = annotation.arguments.firstOrNull { it.name?.asString() == "params" }?.value) {
+        is List<*> -> raw.mapNotNull { it as? String }.filter { it.isNotBlank() }
+        is Array<*> -> raw.mapNotNull { it as? String }.filter { it.isNotBlank() }
+        is String -> if (raw.isBlank()) emptyList() else listOf(raw)
+        else -> emptyList()
+      }
+    return StructuredDoc(
+      summary = value("summary").trim(),
+      params = params,
+      returns = value("returns").trim(),
+      exampleKt = value("exampleKt").trim(),
+      exampleCiallo = value("exampleCiallo").trim(),
+    )
+  }
+
+  /** Render structured doc fields as KDoc text (with `@param` / `@return` tags). */
+  private fun kdocText(
+    doc: StructuredDoc,
+    function: KSFunctionDeclaration,
+  ): String = buildString {
+    if (doc.summary.isNotEmpty()) append(doc.summary)
+    filterParams(doc.params, function).forEach { param ->
+      val name = param.substringBefore(':', "").trim()
+      val description = param.substringAfter(':', "").trim()
+      if (name.isNotEmpty()) {
+        if (isNotEmpty()) append("\n")
+        append("@param $name")
+        if (description.isNotEmpty()) append(" $description")
+      }
+    }
+    if (doc.returns.isNotEmpty()) {
+      if (isNotEmpty()) append("\n")
+      append("@return ${doc.returns}")
+    }
+    if (doc.exampleKt.isNotEmpty()) {
+      if (isNotEmpty()) append("\n\n")
+      append("```kotlin\n${doc.exampleKt}\n```")
+    }
+  }.trim()
+
+  /** Documentation passed to the Ciallo binder: summary, params, returns and the Ciallo example. */
+  private fun cialloFunctionDoc(function: KSFunctionDeclaration): String {
+    val structured = structuredFor(function)
+    if (structured != null) {
+      return buildString {
+        append(structured.summary)
+        filterParams(structured.params, function).forEach { param ->
+          val name = param.substringBefore(':', "").trim()
+          val description = param.substringAfter(':', "").trim()
+          if (name.isNotEmpty()) {
+            if (isNotEmpty()) append("\n")
+            append("- $name")
+            if (description.isNotEmpty()) append(": $description")
+          }
+        }
+        if (structured.returns.isNotEmpty()) {
+          if (isNotEmpty()) append("\n")
+          append("returns: ${structured.returns}")
+        }
+        val example = structured.exampleCiallo.ifEmpty { structured.exampleKt }
+        if (example.isNotEmpty()) {
+          if (isNotEmpty()) append("\n\n")
+          append(example)
+        }
+      }.trim()
+    }
+    return functionDoc(function)
+  }
+
   /** `, doc = "..."` for a binder call, or `""` when the function has no documentation. */
   private fun cialloDocArg(function: KSFunctionDeclaration): String {
-    val doc = functionDoc(function)
+    val doc = cialloFunctionDoc(function)
     if (doc.isEmpty()) return ""
     return ", doc = " + kotlinStringLiteral(doc)
   }
@@ -498,6 +641,271 @@ class TemplateApiProcessor(
     writeKotlin(targetPackage, targetName, text, hierarchyFiles(template))
     logger.info("Generated $targetPackage.$targetName from ${template.simpleName.asString()}")
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // Markdown reference
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Writes `<GeneratedApiName>.kt.md` and `<GeneratedApiName>.ciallo.md` into the `@TemplateDoc`
+   * directory under the KSP generated resources root (`build/generated/ksp/<sourceSet>/resources`),
+   * so the files are packaged with the module's resources.
+   *
+   * Only functions declared directly by the template are documented (inherited template members
+   * belong to their own template's document). The Ciallo file lists only overloads the Ciallo
+   * binding can express: no type parameters, scalar/host parameters, non-generic receivers.
+   */
+  private fun generateMarkdown(template: KSClassDeclaration) {
+    val dir = annotationStringArg(template, Annotations.TemplateDoc, "dir").trim()
+    if (dir.isEmpty()) return
+    val targetName = generatedName(template)
+    val title =
+      annotationStringArg(template, Annotations.TemplateDoc, "title").ifEmpty { targetName }
+    val templateDoc = template.docString?.trim().orEmpty()
+    val declared =
+      template.declarations
+        .filterIsInstance<KSFunctionDeclaration>()
+        .filter { function ->
+          val name = function.simpleName.asString()
+          name != "<init>" && name != "equals" && name != "hashCode" && name != "toString"
+        }
+        .toList()
+    val aliases =
+      allAliases(template).filter { alias ->
+        val owner = alias.aliasFqn.substringBeforeLast('.', "")
+        owner == template.qualifiedName?.asString()
+      }
+
+
+    val kt = buildString {
+      appendLine("# $title")
+      appendLine()
+      if (templateDoc.isNotEmpty()) {
+        appendLine(templateDoc)
+        appendLine()
+      }
+      appendLine("> 由 PeroxiCore KSP 从 `${template.simpleName.asString()}` 生成，请勿手工编辑。")
+      appendLine()
+      if (aliases.isNotEmpty()) {
+        appendLine("## 类型别名")
+        appendLine()
+        appendLine("| 别名 | 类型 |")
+        appendLine("| --- | --- |")
+        aliases.forEach { alias ->
+          appendLine("| `${alias.name}` | `${alias.kotlinType}` |")
+        }
+        appendLine()
+      }
+      appendLine("## Kotlin API")
+      appendLine()
+      declared.forEach { function ->
+        appendKotlinFunctionDoc(this, template, function)
+      }
+    }
+    val ciallo = buildString {
+      appendLine("# $title · Ciallo")
+      appendLine()
+      if (templateDoc.isNotEmpty()) {
+        appendLine(templateDoc)
+        appendLine()
+      }
+      appendLine("> 由 PeroxiCore KSP 从 `${template.simpleName.asString()}` 生成，请勿手工编辑。")
+      appendLine()
+      appendLine("## Ciallo API")
+      appendLine()
+      declared.forEach { function ->
+        appendCialloFunctionDoc(this, function)
+      }
+    }
+
+    val files = hierarchyFiles(template)
+    val dependencies =
+      if (files.isEmpty()) Dependencies(false) else Dependencies(false, *files.toTypedArray())
+    writeResource("$dir/$targetName.kt.md", kt, dependencies)
+    writeResource("$dir/$targetName.ciallo.md", ciallo, dependencies)
+    logger.info("Generated resources/$dir/$targetName.{kt,ciallo}.md from ${template.simpleName.asString()}")
+  }
+
+  private fun appendKotlinFunctionDoc(
+    out: StringBuilder,
+    template: KSClassDeclaration,
+    function: KSFunctionDeclaration,
+  ) {
+    if (function.typeParameters.isNotEmpty()) return
+    val doc = docInfo(function)
+    val receiver = functionReceiver(function).let { if (it.isEmpty()) "" else "$it." }
+    val defaults = functionDefaults(function)
+    val params = function.paramsKotlin(emptyMap(), defaults)
+    val returns = renderKotlinType(function.returnType)
+    val name = function.simpleName.asString()
+    out.appendLine("### `${receiver}$name($params)`")
+    out.appendLine()
+    if (doc.summary.isNotEmpty()) {
+      out.appendLine(doc.summary)
+      out.appendLine()
+    }
+    if (doc.params.isNotEmpty()) {
+      doc.params.forEach { param ->
+        val paramName = param.substringBefore(':', "").trim()
+        val description = param.substringAfter(':', "").trim()
+        if (paramName.isNotEmpty()) {
+          out.appendLine("- `${paramName}`: $description")
+        }
+      }
+      out.appendLine()
+    }
+    if (doc.returns.isNotEmpty()) {
+      out.appendLine("**返回值**：${doc.returns}")
+      out.appendLine()
+    }
+    if (returns != "Unit") {
+      out.appendLine("返回类型：`$returns`")
+      out.appendLine()
+    }
+    val example = doc.exampleKt
+    if (example.isNotEmpty()) {
+      out.appendLine("```kotlin")
+      out.appendLine(example)
+      out.appendLine("```")
+      out.appendLine()
+    }
+  }
+
+  /**
+   * Receiver type of a template function using the template's own type aliases (`Point` instead
+   * of `arc.math.geom.Point2`) and mapping the template's `Self` type parameter to the generated
+   * API name.
+   */
+  private fun functionReceiver(function: KSFunctionDeclaration): String {
+    val raw = renderKotlinType(function.extensionReceiver)
+    if (raw == "Unit") return ""
+    val template = function.parentDeclaration as? KSClassDeclaration ?: return raw
+    val aliases = allAliases(template)
+    val resolved = function.extensionReceiver?.resolve()
+    val alias = resolved?.actionableAlias(aliases)
+    if (alias != null) return alias.name
+    // The alias also covers non-actionable ones such as Rect.
+    return aliases.firstOrNull { aliasesMatch(it, raw) }?.name ?: raw
+  }
+
+  private fun aliasesMatch(alias: AliasInfo, rendered: String): Boolean =
+    rendered.removeSuffix("?") == alias.name || rendered.removeSuffix("?") == alias.kotlinType
+
+  private fun appendCialloFunctionDoc(
+    out: StringBuilder,
+    function: KSFunctionDeclaration,
+  ) {
+    if (function.typeParameters.isNotEmpty()) return
+    val defaults = cialloDefaults(function)
+    var supported = true
+    val params =
+      function.parameters.mapIndexed { index, parameter ->
+        cialloParam(parameter, index, defaults).also { if (it == null) supported = false }
+      }
+    if (!supported) return
+    val receiverType = function.extensionReceiver?.resolve()?.let { unwrapAlias(it) }
+    val receiverFqn = receiverType?.declaration?.qualifiedName?.asString()
+    val receivers = allAliases(function.parentDeclaration as KSClassDeclaration)
+    val receiverAlias =
+      if (receiverType == null) ""
+      else {
+        if (receiverFqn == null || isScalar(receiverFqn)) return
+        if (receiverType.declaration is KSTypeParameter) return
+        if ((receiverType.declaration as? KSClassDeclaration)?.typeParameters?.isNotEmpty() == true) return
+        (receiverType.actionableAlias(receivers)?.name
+          ?: receiverType.declaration.simpleName.asString()) + "."
+      }
+    val name = function.simpleName.asString()
+    val paramList =
+      function.parameters.joinToString(", ") { parameter ->
+        parameter.name?.asString() ?: "arg"
+      }
+    val signature =
+      function.parameters.joinToString(", ", "$receiverAlias$name(", ")") { parameter ->
+        val paramName = parameter.name?.asString() ?: "arg"
+        val type = renderKotlinType(parameter.type)
+        val optional = if (parameter.hasDefault) "?" else ""
+        "$paramName$optional: $type"
+      }
+    val doc = docInfo(function)
+    out.appendLine("### `${receiverAlias}$name($paramList)`")
+    out.appendLine()
+    out.appendLine("签名：`$signature`")
+    out.appendLine()
+    if (doc.summary.isNotEmpty()) {
+      out.appendLine(doc.summary)
+      out.appendLine()
+    }
+    if (doc.params.isNotEmpty()) {
+      doc.params.forEach { param ->
+        val paramName = param.substringBefore(':', "").trim()
+        val description = param.substringAfter(':', "").trim()
+        if (paramName.isNotEmpty()) {
+          out.appendLine("- `${paramName}`: $description")
+        }
+      }
+      out.appendLine()
+    }
+    if (doc.returns.isNotEmpty()) {
+      out.appendLine("**返回值**：${doc.returns}")
+      out.appendLine()
+    }
+    val example = doc.exampleCiallo.ifEmpty { doc.exampleKt }
+    if (example.isNotEmpty()) {
+      out.appendLine("```ciallo")
+      out.appendLine(example)
+      out.appendLine("```")
+      out.appendLine()
+    }
+  }
+
+  private data class DocInfo(
+    val summary: String,
+    val params: List<String>,
+    val returns: String,
+    val exampleKt: String,
+    val exampleCiallo: String,
+  )
+
+  /**
+   * Unified documentation view over `@ApiDoc`, legacy action `doc` and the function's KDoc.
+   *
+   * An undocumented overload inherits the structured fields of a documented sibling with the same
+   * name, so a group of overloads only needs one `@ApiDoc`.
+   */
+  private fun docInfo(function: KSFunctionDeclaration): DocInfo {
+    val structured = structuredFor(function)
+    if (structured != null) {
+      return DocInfo(
+        summary = structured.summary,
+        params = filterParams(structured.params, function),
+        returns = structured.returns,
+        exampleKt = structured.exampleKt,
+        exampleCiallo = structured.exampleCiallo,
+      )
+    }
+    val source =
+      function.takeIf { hasOwnDoc(it) } ?: siblingDocumentedFunction(function) ?: function
+    return DocInfo(
+      summary = ownFunctionDoc(source),
+      params = emptyList(),
+      returns = "",
+      exampleKt = "",
+      exampleCiallo = "",
+    )
+  }
+
+  private fun hasOwnDoc(function: KSFunctionDeclaration): Boolean =
+    structuredDoc(function)?.isEmpty == false || ownFunctionDoc(function).isNotEmpty()
+
+  private fun functionDefaults(function: KSFunctionDeclaration): List<String> =
+    when {
+      function.hasAnnotation(Annotations.ActionEnd) ->
+        annotationStringArgs(function, Annotations.ActionEnd, "defaults")
+      function.hasAnnotation(Annotations.ToAction) ->
+        annotationStringArgs(function, Annotations.ToAction, "defaults")
+      else -> emptyList()
+    }
 
   // ---------------------------------------------------------------------------------------------
   // Java facade
@@ -1062,6 +1470,15 @@ class TemplateApiProcessor(
     }
   }
 
+  /** Writes a file under the KSP generated resources root; [path] is the full relative file name. */
+  private fun writeResource(
+    path: String,
+    text: String,
+    dependencies: Dependencies,
+  ) {
+    codeGenerator.createNewFileByPath(dependencies, path, "").bufferedWriter().use { it.write(text) }
+  }
+
   @AutoService(SymbolProcessorProvider::class)
   class Provider : SymbolProcessorProvider {
     override fun create(environment: SymbolProcessorEnvironment) =
@@ -1074,4 +1491,6 @@ private object Annotations {
   const val Actionable = "peroxicore.annotations.Actionable"
   const val ActionEnd = "peroxicore.annotations.ActionEnd"
   const val ToAction = "peroxicore.annotations.ToAction"
+  const val ApiDoc = "peroxicore.annotations.ApiDoc"
+  const val TemplateDoc = "peroxicore.annotations.TemplateDoc"
 }

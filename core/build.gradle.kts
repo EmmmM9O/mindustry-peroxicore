@@ -141,7 +141,3 @@ tasks.withType<Jar>().configureEach {
     }
   }
 }
-
-tasks.named<ProcessResources>("processResources") {
-  from(layout.projectDirectory.dir("docs")) { into("docs") }
-}

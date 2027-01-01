@@ -65,6 +65,10 @@ fun ensurePonderBuilding(
   return tile.build
 }
 
+@TemplateDoc(
+  dir = "docs/ponder",
+  title = "Ponder 世界动作",
+)
 @ApiTemplate(
   targetPackage = "peroxicore.ponder.api.dsl",
   name = "WorldPonderActionScopeApi",
@@ -95,10 +99,26 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   )
   typealias Region = peroxicore.ponder.api.geom.Region
 
+  @ApiDoc(
+    summary = "直接操作当前场景的 Tiles。",
+    params = [
+      "action: 接收 Tiles 的代码块",
+    ],
+    exampleKt = "tiles { get(4, 4).setFloor(Blocks.stone as Floor) }",
+    exampleCiallo = "tiles { }",
+  )
   fun tiles(action: Tiles.() -> Unit) {
     tiles.action()
   }
 
+  @ApiDoc(
+    summary = "把整个场景地面铺成 floor 方块。",
+    params = [
+      "floor: 要铺的地板方块",
+    ],
+    exampleKt = "fillFloor(Blocks.stone)",
+    exampleCiallo = "fillFloor @Blocks.stone",
+  )
   fun fillFloor(floor: Block) {
     tiles {
       for (i in 0 until width * height) {
@@ -107,6 +127,13 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  @ApiDoc(
+    summary = "遍历这个区域里的每个 tile 坐标。",
+    params = [
+      "block: 接收 (x, y) 的代码块",
+    ],
+    exampleKt = "region(2, 2, 5, 5).each { x, y -> }",
+  )
   fun Region.each(block: TimelineContext.(Int, Int) -> Unit) {
     for (x in xRange) {
       for (y in yRange) {
@@ -115,12 +142,28 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  @ApiDoc(
+    summary = "把这个区域里的每个 tile 地面铺成 floor。",
+    params = [
+      "floor: 要铺的地板方块",
+    ],
+    exampleKt = "region(2, 2, 5, 5).fillFloor(Blocks.stone)",
+    exampleCiallo = "region(2, 2, 5, 5) fillFloor @Blocks.stone",
+  )
   fun Region.fillFloor(floor: Block) {
     each { x, y ->
       tiles.get(x, y).setFloor(floor as Floor)
     }
   }
 
+  @ApiDoc(
+    summary = "把这个区域里的每个 tile 覆盖层设为 overlay。",
+    params = [
+      "overlay: 覆盖层方块",
+    ],
+    exampleKt = "region(2, 2, 5, 5).fillOverlay(Blocks.oreCopper)",
+    exampleCiallo = "region(2, 2, 5, 5) fillOverlay @Blocks.oreCopper",
+  )
   fun Region.fillOverlay(overlay: Block) {
     each { x, y ->
       tiles.get(x, y).setOverlay(overlay)
@@ -134,6 +177,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     rotation: Int,
   ): Unit = this.fill(block, rotation, null)
 
+  @ApiDoc(
+    summary = "用 block 填充整个区域（地板会走 fillFloor）。",
+    params = [
+      "block: 要填充的方块",
+      "rotation: 旋转（0..3）",
+      "team: 所属队伍，默认当前队伍",
+    ],
+    exampleKt = "region(2, 2, 5, 5).fill(Blocks.stone)",
+    exampleCiallo = "region(2, 2, 5, 5) fill @Blocks.stone",
+  )
   fun Region.fill(
     block: Block,
     rotation: Int = 0,
@@ -145,6 +198,15 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   /** Fills every tile in this region with [block]; only meaningful for 1x1 blocks. */
   fun Region.fillBlock(block: Block): Unit = this.fillBlock(block, 0)
 
+  @ApiDoc(
+    summary = "在这个区域的每个 tile 上放置 block。",
+    params = [
+      "block: 要放置的方块",
+      "rotation: 旋转（0..3）",
+    ],
+    exampleKt = "region(2, 2, 5, 5).fillBlock(Blocks.duo)",
+    exampleCiallo = "region(2, 2, 5, 5) fillBlock @Blocks.duo",
+  )
   fun Region.fillBlock(
     block: Block,
     rotation: Int,
@@ -154,11 +216,27 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  @ApiDoc(
+    summary = "把这个 tile 的地面设为 floor 方块。",
+    params = [
+      "floor: 地板方块",
+    ],
+    exampleKt = "at(4, 4).setFloor(Blocks.stone)",
+    exampleCiallo = "at(4, 4) setFloor @Blocks.stone",
+  )
   @ToAction
   fun Point.setFloor(floor: Floor) {
     tiles.get(x, y).setFloor(floor)
   }
 
+  @ApiDoc(
+    summary = "把这个 tile 的覆盖层设为 overlay 方块。",
+    params = [
+      "overlay: 覆盖层方块",
+    ],
+    exampleKt = "at(4, 4).setOverlay(Blocks.oreCopper)",
+    exampleCiallo = "at(4, 4) setOverlay @Blocks.oreCopper",
+  )
   @ToAction
   fun Point.setOverlay(overlay: Block) {
     tiles.get(x, y).setOverlay(overlay)
@@ -173,6 +251,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     rotation: Int,
   ): Unit = this.setBlock(block, rotation, null)
 
+  @ApiDoc(
+    summary = "在这个 tile 上直接放置方块。",
+    params = [
+      "block: 要放置的方块",
+      "rotation: 旋转（0..3）",
+      "team: 所属队伍，默认当前队伍",
+    ],
+    exampleKt = "at(4, 4).setBlock(Blocks.duo, 0)",
+    exampleCiallo = "at(4, 4) setBlock @Blocks.duo",
+  )
   @ToAction(defaults = ["", "0", "null"])
   fun Point.setBlock(
     block: Block,
@@ -191,6 +279,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     rotation: Int,
   ): Unit = this.set(block, rotation, null)
 
+  @ApiDoc(
+    summary = "在这个 tile 上放置方块；地板方块会走 setFloor，其余走 setBlock。",
+    params = [
+      "block: 要放置的方块",
+      "rotation: 旋转（0..3）",
+      "team: 所属队伍，默认当前队伍",
+    ],
+    exampleKt = "at(4, 4).set(Blocks.duo)",
+    exampleCiallo = "at(4, 4) set @Blocks.duo",
+  )
   @ToAction(defaults = ["", "0", "null"])
   fun Point.set(
     block: Block,
@@ -200,12 +298,28 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     if (block is Floor) setFloor(block) else setBlock(block, rotation, team)
   }
 
+  @ApiDoc(
+    summary = "把录制器捕获的配置应用到当前位置的建筑上。",
+    params = [
+      "value: 要应用的配置对象",
+    ],
+    exampleKt = "at(4, 4).configure(config)",
+    exampleCiallo = "at(4, 4).configure(@it)",
+  )
   /** Applies a building configuration captured by the recorder. */
   @ToAction
   fun Point.configure(value: Any?) {
     ensurePonderBuilding(tiles, builder, team, this)?.configure(value)
   }
 
+  @ApiDoc(
+    summary = "修改当前位置待建造计划的配置（录制计划配置时使用）。",
+    params = [
+      "value: 新的配置对象",
+    ],
+    exampleKt = "at(4, 4).configurePlan(config)",
+    exampleCiallo = "at(4, 4).configurePlan(@it)",
+  )
   /** Changes the config of a pending plan at this position (recorded from plan configuration). */
   @ToAction
   fun Point.configurePlan(value: Any?) {
@@ -216,12 +330,26 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  @ApiDoc(
+    summary = "取消当前位置的待建造计划。",
+    exampleKt = "at(4, 4).cancelPlan()",
+    exampleCiallo = "at(4, 4).cancelPlan()",
+  )
   /** Cancels a pending plan at this position. */
   @ToAction
   fun Point.cancelPlan() {
     removePlansAt(builder, x, y)
   }
 
+  @ApiDoc(
+    summary = "解析 `\$`/`@` 开头的本地化键，否则原样返回文本。",
+    params = [
+      "newText: 文本或本地化键",
+    ],
+    returns = "解析后的文本",
+    exampleKt = "text(\"\$next\")",
+    exampleCiallo = "text \"\$next\"",
+  )
   fun text(newText: String): String =
     newText
       .takeIf { it.isNotEmpty() && it[0] in "$@" }
@@ -235,6 +363,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     duration: Float,
   ): Unit = this.label(info, duration, WorldLabel.flagOutline)
 
+  @ApiDoc(
+    summary = "在世界坐标处显示一条带描边的文字标签。",
+    params = [
+      "info: 标签文本",
+      "duration: 显示时长（秒）",
+      "flags: WorldLabel 标志",
+    ],
+    exampleKt = "Vec(80f, 80f).label(\"电解机\", 2f)",
+    exampleCiallo = "at(4, 4) label \"电解机\"",
+  )
   fun Vec.label(
     info: String,
     duration: Float = 2f,
@@ -259,6 +397,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     duration: Float,
   ): Unit = this.label(info, duration, WorldLabel.flagOutline)
 
+  @ApiDoc(
+    summary = "在这个 tile 上显示一条世界标签。",
+    params = [
+      "info: 标签文本",
+      "duration: 显示时长（秒）",
+      "flags: WorldLabel 标志",
+    ],
+    exampleKt = "at(4, 4).label(\"电解机\", 2f)",
+    exampleCiallo = "at(4, 4) label \"电解机\"",
+  )
   @ToAction(defaults = ["", "2f", "mindustry.gen.WorldLabel.flagOutline"])
   fun Point.label(
     info: String,
@@ -277,6 +425,18 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * 例：`at(4, 4).clickIndicator() then { at(4, 4).build @Blocks.duo }`。
    */
+  @ApiDoc(
+    summary = "在地图上的这个点播放一次点击指示动画，播完后 resolve。",
+    params = [
+      "color: 指示颜色",
+      "hold: 保持时长（秒）",
+      "fade: 淡出时长（秒）",
+      "size: 世界单位大小",
+    ],
+    returns = "播完后 resolve 的 Promise",
+    exampleKt = "at(4, 4).clickIndicator()",
+    exampleCiallo = "at(4, 4).clickIndicator()",
+  )
   @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "24f"])
   fun Point.clickIndicator(
     color: Color = Pal.accent,
@@ -304,6 +464,14 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     return promise
   }
 
+  @ApiDoc(
+    summary = "设置当前场景的播放速度倍率。",
+    params = [
+      "value: 速度倍率",
+    ],
+    exampleKt = "speed(2f)",
+    exampleCiallo = "speed 2",
+  )
   fun speed(value: Float) {
     this.speed = value
   }
@@ -311,6 +479,14 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   @ToAction
   fun Point.placeEffect(): Unit = this.placeEffect(-1)
 
+  @ApiDoc(
+    summary = "在当前位置的建筑或空地上播放放置特效。",
+    params = [
+      "size: 特效大小（-1 用建筑自身大小）",
+    ],
+    exampleKt = "at(4, 4).placeEffect()",
+    exampleCiallo = "at(4, 4) placeEffect",
+  )
   @ToAction(defaults = ["-1"])
   fun Point.placeEffect(size: Int = -1) {
     if (jump) return
@@ -331,6 +507,14 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   @ToAction
   fun Point.healEffect(): Unit = this.healEffect(Pal.accent)
 
+  @ApiDoc(
+    summary = "在当前位置的建筑上播放治疗特效。",
+    params = [
+      "color: 特效颜色",
+    ],
+    exampleKt = "at(4, 4).healEffect()",
+    exampleCiallo = "at(4, 4) healEffect",
+  )
   @ToAction(defaults = ["mindustry.graphics.Pal.accent"])
   fun Point.healEffect(color: Color = Pal.accent) {
     if (jump) return
@@ -354,6 +538,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     )
   }
 
+  @ApiDoc(
+    summary = "在这个格子的中心播放一次任意 Effect。",
+    params = [
+      "effect: 要播放的特效",
+      "rotation: 旋转角度",
+      "color: 特效颜色",
+    ],
+    exampleKt = "at(4, 5).playEffect(Fx.placeBlock)",
+    exampleCiallo = "at(4, 5) playEffect @Fx.placeBlock",
+  )
   @ToAction(defaults = ["", "0f", "arc.graphics.Color.white"])
   fun Point.playEffect(
     effect: Effect,
@@ -369,6 +563,14 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     )
   }
 
+  @ApiDoc(
+    summary = "设置场景是否处于“建造中”状态。",
+    params = [
+      "value: true 表示建造中",
+    ],
+    exampleKt = "building(true)",
+    exampleCiallo = "building true",
+  )
   fun building(value: Boolean) {
     isBuilding = value
   }
@@ -382,6 +584,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     rotation: Int,
   ): Unit = this.plan(block, rotation, null)
 
+  @ApiDoc(
+    summary = "在这个位置排入一个待建造计划（BuildPlan）。",
+    params = [
+      "block: 要计划建造的方块",
+      "rotation: 旋转（0..3）",
+      "config: 计划配置",
+    ],
+    exampleKt = "at(4, 4).plan(Blocks.duo)",
+    exampleCiallo = "at(4, 4) plan @Blocks.duo",
+  )
   @ToAction(defaults = ["", "0", "null"])
   fun Point.plan(
     block: Block,
@@ -425,6 +637,19 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   ): Promise<Self, Building?> =
     this.build(block, rotation, duration, team, null)
 
+  @ApiDoc(
+    summary = "在这个位置等待建造完成，返回建造结果的 Promise。",
+    params = [
+      "block: 要建造的方块",
+      "rotation: 旋转（0..3）",
+      "duration: 建造时长（tick）",
+      "team: 所属队伍，默认当前队伍",
+      "config: 建筑配置",
+    ],
+    returns = "建成后 resolve 出 Building 的 Promise",
+    exampleKt = "at(4, 4).build(Blocks.duo)",
+    exampleCiallo = "at(4, 4) build @Blocks.duo",
+  )
   @ToAction(defaults = ["", "0", "30f", "null", "null"])
   fun Point.build(
     block: Block,
@@ -477,27 +702,80 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     return promise
   }
 
+  @ApiDoc(
+    summary = "设置相机移动速度。",
+    params = [
+      "value: 相机速度",
+    ],
+    exampleKt = "camSpeed(2f)",
+    exampleCiallo = "camSpeed 2",
+  )
   fun camSpeed(value: Float) {
     this.camSpeed = value
   }
 
+  @ApiDoc(
+    summary = "设置相机矩形。",
+    params = [
+      "value: 相机矩形",
+    ],
+    exampleKt = "camRect(rect)",
+    exampleCiallo = "camRect @rect",
+  )
   fun camRect(value: Rect) {
     beginCam()
     this.camRect.set(value)
   }
 
+  @ApiDoc(
+    summary = "按当前屏幕比例计算不超过 max 的宽高。",
+    params = [
+      "max: 最大边长",
+    ],
+    returns = "等比缩放后的宽高数对",
+    exampleKt = "screenMax(120f)",
+    exampleCiallo = "screenMax 120",
+  )
   fun screenMax(max: Float): Pair<Float, Float> = toMax(ratio, 1f, max)
 
+  @ApiDoc(
+    summary = "按当前屏幕比例计算不小于 min 的宽高。",
+    params = [
+      "min: 最小边长",
+    ],
+    returns = "等比缩放后的宽高数对",
+    exampleKt = "screenMin(40f)",
+    exampleCiallo = "screenMin 40",
+  )
   fun screenMin(min: Float): Pair<Float, Float> = toMin(ratio, 1f, min)
 
+  @ApiDoc(
+    summary = "开始手动控制相机。",
+    exampleKt = "beginCam()",
+    exampleCiallo = "beginCam()",
+  )
   fun beginCam() {
     camControl = true
   }
 
+  @ApiDoc(
+    summary = "结束手动控制相机。",
+    exampleKt = "endCam()",
+    exampleCiallo = "endCam()",
+  )
   fun endCam() {
     camControl = false
   }
 
+  @ApiDoc(
+    summary = "把相机聚焦到这个点周围 range 格的区域。",
+    params = [
+      "range: 聚焦范围（格）",
+    ],
+    returns = "当前点",
+    exampleKt = "at(8, 5).focus(5)",
+    exampleCiallo = "at(8, 5).focus(5)",
+  )
   @ToAction
   fun Point.focus(range: Int): Point =
     apply {
@@ -505,17 +783,43 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
       camRect(unit().center(w, h))
     }
 
+  @ApiDoc(
+    summary = "返回整个地图的世界单位矩形。",
+    returns = "地图大小的 Rect",
+    exampleKt = "fullTiles()",
+    exampleCiallo = "fullTiles()",
+  )
   fun fullTiles(): Rect =
     Rect(0f, 0f, Vars.world.unitWidth().toFloat(), Vars.world.unitHeight().toFloat())
 
+  @ApiDoc(
+    summary = "让相机显示整张地图。",
+    exampleKt = "full()",
+    exampleCiallo = "full()",
+  )
   fun full() {
     camRect(fullTiles().camera())
   }
 
+  @ApiDoc(
+    summary = "按该计划的方块、旋转与配置建造它。",
+    params = [
+      "team: 所属队伍，默认当前队伍",
+      "duration: 建造时长（tick）",
+    ],
+    exampleKt = "plan.build()",
+  )
   fun BuildPlan.build(team: Team? = null, duration: Float = 30f) {
     at(x, y).build(block, rotation, duration, team, config)
   }
 
+  @ApiDoc(
+    summary = "按该计划直接放置方块并应用配置。",
+    params = [
+      "team: 所属队伍，默认当前队伍",
+    ],
+    exampleKt = "plan.set()",
+  )
   fun BuildPlan.set(team: Team? = null) {
     at(x, y).also {
       it.set(block, rotation, team)
@@ -523,49 +827,116 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  @ApiDoc(
+    summary = "在这个位置放置 schematic 中的全部建筑。",
+    params = [
+      "schematic: 要放置的蓝图",
+    ],
+    exampleKt = "at(4, 4).set(schematic)",
+    exampleCiallo = "at(4, 4) set @schematic",
+  )
   @ToAction
   fun Point.set(schematic: Schematic) {
     Vars.schematics.toPlans(schematic, x, y, false).each { it.set() }
   }
 
+  @ApiDoc(
+    summary = "在这个位置建造 schematic 中的全部建筑（带动画）。",
+    params = [
+      "schematic: 要建造的蓝图",
+    ],
+    exampleKt = "at(4, 4).build(schematic)",
+    exampleCiallo = "at(4, 4) build @schematic",
+  )
   @ToAction
   fun Point.build(schematic: Schematic) {
     Vars.schematics.toPlans(schematic, x, y, false).each { it.build() }
   }
 
+  @ApiDoc(
+    summary = "以点为中心建造 schematic（按蓝图尺寸偏移）。",
+    params = [
+      "schematic: 要建造的蓝图",
+    ],
+    exampleKt = "at(4, 4).lbBuild(schematic)",
+    exampleCiallo = "at(4, 4) lbBuild @schematic",
+  )
   @ToAction
   fun Point.lbBuild(schematic: Schematic) {
     at(x + schematic.width / 2, y + schematic.height / 2).build(schematic)
   }
 
+  @ApiDoc(
+    summary = "以场景中心放置 schematic。",
+    params = [
+      "schematic: 要放置的蓝图",
+    ],
+    exampleKt = "fill(schematic)",
+    exampleCiallo = "fill @schematic",
+  )
   fun fill(schematic: Schematic) {
     at(schematic.width / 2, schematic.height / 2).set(schematic)
   }
 
+  @ApiDoc(
+    summary = "在当前位置弹出建筑配置面板。",
+    returns = "配置面板 Table",
+    exampleKt = "at(5, 5).showConfig()",
+    exampleCiallo = "at(5, 5).showConfig()",
+  )
   @ToAction
   fun Point.showConfig(): Table =
     ensurePonderBuilding(tiles, builder, team, this)?.let { input.showConfig(it) } ?: Table()
 
+  @ApiDoc(
+    summary = "为这个建筑弹出配置面板。",
+    exampleKt = "building.showConfig()",
+  )
   fun Building.showConfig() {
     input.showConfig(this)
   }
 
+  @ApiDoc(
+    summary = "关闭当前建筑配置面板。",
+    exampleKt = "hideConfig()",
+    exampleCiallo = "hideConfig()",
+  )
   fun hideConfig() {
     input.hideConfig()
   }
 
+  @ApiDoc(
+    summary = "启用玩家输入。",
+    exampleKt = "enableInput()",
+    exampleCiallo = "enableInput()",
+  )
   fun enableInput() {
     PonderCore.enableInput()
   }
 
+  @ApiDoc(
+    summary = "禁用玩家输入。",
+    exampleKt = "disableInput()",
+    exampleCiallo = "disableInput()",
+  )
   fun disableInput() {
     PonderCore.disableInput()
   }
 
+  @ApiDoc(
+    summary = "暂停场景播放。",
+    exampleKt = "pause()",
+    exampleCiallo = "pause()",
+  )
   fun pause() {
     speed(0f)
   }
 
+  @ApiDoc(
+    summary = "恢复场景播放。",
+    exampleKt = "play()",
+    exampleCiallo = "play()",
+  )
   fun play() {
     speed(1f)
   }
@@ -576,6 +947,15 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * `delay 5s then { ... }` lets the script continue after the delay without blocking the scene
    * update; the wait advances with the scene timeline (and is skipped when jumping to a keyframe).
    */
+  @ApiDoc(
+    summary = "等待指定时长，在等待结束后 resolve。",
+    params = [
+      "duration: 等待时长（tick）",
+    ],
+    returns = "等待结束后 resolve 的 Promise",
+    exampleKt = "delay(5f).then { }",
+    exampleCiallo = "delay 5s then { }",
+  )
   @ToAction
   fun delay(duration: Float): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
@@ -589,6 +969,13 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     return promise
   }
 
+  @ApiDoc(
+    summary = "暂停场景直到 func 返回 true。",
+    params = [
+      "func: 条件判断",
+    ],
+    exampleKt = "waitUtil { true }",
+  )
   fun waitUtil(func: () -> Boolean) {
     val origin = this.speed
     speed(0f)
@@ -605,9 +992,28 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   // info / exit。它们都是 Unit 返回值的动作，脚本里的调用会被记录、播放到对应时刻再执行。
   // ---------------------------------------------------------------------------------------------
 
+  @ApiDoc(
+    summary = "按名称查找对话框里的控件。",
+    params = [
+      "name: 控件名（timeline / previous / next / restart / info / exit）",
+    ],
+    returns = "找到的 Element，找不到为 null",
+    exampleKt = "ui(\"next\")",
+    exampleCiallo = "ui(\"next\")",
+  )
   /** 对话框里名为 [name] 的控件，见 [PonderCore.findUi]。 */
   fun ui(name: String): Element? = PonderCore.findUi(name)
 
+  @ApiDoc(
+    summary = "返回场景舞台坐标处最上层的控件。",
+    params = [
+      "x: 舞台横坐标",
+      "y: 舞台纵坐标",
+    ],
+    returns = "最上层的 Element，找不到为 null",
+    exampleKt = "screenHit(100f, 100f)",
+    exampleCiallo = "screenHit(100, 100)",
+  )
   /**
    * 场景舞台坐标 ([x], [y]) 处最上层的控件。
    *
@@ -621,18 +1027,44 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * 录制器把配置面板里的点击记成面板局部坐标，回放时不受窗口缩放/布局影响。返回 Unit，因此
    * 在录制期被记录成回放步骤而不是立即执行。
    */
+  @ApiDoc(
+    summary = "在当前建筑配置面板的局部坐标处点击。",
+    params = [
+      "x: 面板局部横坐标",
+      "y: 面板局部纵坐标",
+    ],
+    exampleKt = "clickConfig(12f, 16f)",
+    exampleCiallo = "clickConfig(12, 16)",
+  )
   fun clickConfig(x: Float, y: Float) {
     val element = input.configElement() ?: return
     PonderCore.interactWithElement(element) { input.clickConfig(x, y) }
   }
 
   /** Clicks the named Ponder dialog control (`timeline` / `next` / ...) at replay time. */
+  @ApiDoc(
+    summary = "回放时点击指定名称的 Ponder 对话框控件。",
+    params = [
+      "name: 控件名",
+    ],
+    exampleKt = "clickUi(\"next\")",
+    exampleCiallo = "clickUi \"next\"",
+  )
   fun clickUi(name: String) {
     val element = PonderCore.findUi(name) ?: return
     PonderCore.clickUiElement(element)
   }
 
   /** Clicks the topmost scene element at stage coordinates (unnamed config buttons) at replay time. */
+  @ApiDoc(
+    summary = "回放时点击舞台坐标处最上层的控件。",
+    params = [
+      "x: 舞台横坐标",
+      "y: 舞台纵坐标",
+    ],
+    exampleKt = "clickScreen(100f, 100f)",
+    exampleCiallo = "clickScreen(100, 100)",
+  )
   fun clickScreen(x: Float, y: Float) {
     val element = Core.scene?.hit(x, y, true) ?: return
     val local = element.stageToLocalCoordinates(Tmp.v2.set(x, y))
@@ -644,6 +1076,12 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * Scripts chain structural clicks through it: `config() child(5) child(5) click()`.
    */
+  @ApiDoc(
+    summary = "返回当前显示的建筑配置表。",
+    returns = "配置表 Element，没有打开时为 null",
+    exampleKt = "config()",
+    exampleCiallo = "config child 5 click()",
+  )
   fun config(): Element? = input.configElement()
 
   /**
@@ -652,6 +1090,12 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * Lets a script highlight or click controls inside a dialog without naming them by
    * coordinates: `dialog() find("ok") click()`.
    */
+  @ApiDoc(
+    summary = "返回当前最上层的对话框。",
+    returns = "最上层的对话框 Element，没有时为 null",
+    exampleKt = "dialog()",
+    exampleCiallo = "dialog child 5 click()",
+  )
   fun dialog(): Element? = PonderCore.activeDialog()
 
   /**
@@ -662,6 +1106,20 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * [label] 非空时在元素旁同时显示说明框和引导线（与 [POCScene.highlight] 的标签一致）。
    */
+  @ApiDoc(
+    summary = "让元素闪一下并返回 Promise，高亮播完后 resolve。",
+    params = [
+      "color: 高亮颜色",
+      "hold: 保持时长（秒）",
+      "fade: 淡出时长（秒）",
+      "label: 可选的旁注文本",
+      "labelSide: 旁注方位",
+      "showBox: 是否描绘元素框",
+    ],
+    returns = "高亮播完后 resolve 的 Promise",
+    exampleKt = "ui(\"ok\").highlight()",
+    exampleCiallo = "ui(\"ok\") highlight()",
+  )
   @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "null", "arc.util.Align.center", "true"])
   fun Element.highlight(
     color: Color = Pal.accent,
@@ -703,6 +1161,19 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * 例：`ui("next") label "下一步"`；[side] 取 `Align.top` / `Align.bottom` / `Align.left` /
    * `Align.right`，默认 [Align.center] 自动挑边。
    */
+  @ApiDoc(
+    summary = "在元素旁显示一条带引导线的说明标签，播完后 resolve。",
+    params = [
+      "text: 标签文本",
+      "color: 标签颜色",
+      "hold: 保持时长（秒）",
+      "fade: 淡出时长（秒）",
+      "side: Align 方位",
+    ],
+    returns = "播完后 resolve 的 Promise",
+    exampleKt = "ui(\"next\").label(\"下一步\")",
+    exampleCiallo = "ui(\"next\") label \"下一步\"",
+  )
   @ToAction(defaults = ["", "mindustry.graphics.Pal.accent", "0.12f", "0.9f", "arc.util.Align.center"])
   fun Element.label(
     text: String,
@@ -737,6 +1208,19 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * 例：`ui("next").clickIndicator()`；`config child 5 clickIndicator()`。
    */
+  @ApiDoc(
+    summary = "在元素上播放一次点击指示动画，播完后 resolve。",
+    params = [
+      "hold: 保持时长（秒）",
+      "fade: 淡出时长（秒）",
+      "size: UI 大小",
+      "anchor: Align 锚点",
+      "color: 指示颜色",
+    ],
+    returns = "播完后 resolve 的 Promise",
+    exampleKt = "ui(\"next\").clickIndicator()",
+    exampleCiallo = "ui(\"next\").clickIndicator()",
+  )
   @ToAction(defaults = ["0.12f", "0.9f", "48f", "arc.util.Align.center", "mindustry.graphics.Pal.accent"])
   fun Element.clickIndicator(
     hold: Float = 0.12f,
@@ -767,6 +1251,12 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * 返回已 resolve 的 Promise；`then { }` 可以接在点击之后执行。
    */
+  @ApiDoc(
+    summary = "在元素中心模拟一次点击，返回已 resolve 的 Promise。",
+    returns = "Promise",
+    exampleKt = "ui(\"next\").click()",
+    exampleCiallo = "ui(\"next\").click()",
+  )
   @ToAction
   fun Element.click(): Promise<Self, Unit> {
     val promise = Promise<Self, Unit>()
@@ -779,6 +1269,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   /**
    * 在自己的局部坐标 ([x], [y]) 处模拟一次点击：同样先高亮、立即点击。
    */
+  @ApiDoc(
+    summary = "在元素局部坐标处模拟一次点击。",
+    params = [
+      "x: 局部横坐标",
+      "y: 局部纵坐标",
+    ],
+    returns = "Promise",
+    exampleKt = "ui(\"next\").clickAt(4f, 4f)",
+    exampleCiallo = "ui(\"next\").clickAt(4, 4)",
+  )
   @ToAction(defaults = ["0f", "0f"])
   fun Element.clickAt(
     x: Float = 0f,
@@ -795,6 +1295,18 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    * 在自己身上模拟一次拖动：从局部坐标 ([fromX], [fromY]) 按下，分 [steps] 步移到
    * ([toX], [toY]) 后松开。
    */
+  @ApiDoc(
+    summary = "在元素上模拟一次拖动。",
+    params = [
+      "fromX: 起点局部横坐标",
+      "fromY: 起点局部纵坐标",
+      "toX: 终点局部横坐标",
+      "toY: 终点局部纵坐标",
+      "steps: 拖动步数",
+    ],
+    exampleKt = "ui(\"timeline\").drag(0f, 0f, 50f, 0f, 10)",
+    exampleCiallo = "ui(\"timeline\").drag(0, 0, 50, 0, 10)",
+  )
   @ToAction(defaults = ["0f", "0f", "0f", "0f", "1"])
   fun Element.drag(
     fromX: Float = 0f,
@@ -808,6 +1320,15 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   }
 
   /** 把自己这个滑块拖到 [percent]（0..1）。 */
+  @ApiDoc(
+    summary = "把滑块拖到指定百分比。",
+    params = [
+      "percent: 目标百分比（0..1）",
+      "steps: 拖动步数",
+    ],
+    exampleKt = "slider.slideTo(0.5f)",
+    exampleCiallo = "ui(\"speed\").slideTo(0.5)",
+  )
   @ToAction(defaults = ["0f", "1"])
   fun Slider.slideTo(
     percent: Float = 0f,

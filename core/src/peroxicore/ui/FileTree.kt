@@ -1,28 +1,32 @@
 package peroxicore.ui
 
 import arc.files.*
+import arc.scene.*
 import arc.scene.ui.*
 import arc.scene.ui.layout.*
 import mindustry.gen.*
 import mindustry.ui.*
 
 /**
- * 浏览一个目录的文件树。
+ * 浏览若干根条目的文件树。
  *
- * 用 Arc 的 [TreeElement] 渲染：目录可展开，点击文件触发 [onSelect]。目录节点不参与选中，
- * 点击目录名或左侧展开箭头都只切换展开状态。
+ * 用 Arc 的 [TreeElement] 渲染：每个根条目是一个顶层节点（目录可展开、文件可点击），目录可展开，
+ * 点击文件触发 [onSelect]。目录节点不参与选中，点击目录名或左侧展开箭头都只切换展开状态。
  *
- * @param root 要列出的根目录；它本身不显示，只显示其子项
+ * @param roots 顶层条目列表
  * @param fileFilter 只保留匹配的文件；目录始终显示
  * @param onSelect 点击文件时回调
  * @param initiallyExpanded 首次构建时展开所有目录
  */
 class FileTree @JvmOverloads constructor(
-  val root: Fi,
+  val roots: List<Root>,
   val fileFilter: (Fi) -> Boolean = { true },
   var onSelect: (Fi) -> Unit = {},
   initiallyExpanded: Boolean = false,
 ) : Table() {
+
+  /** 一个顶层条目：显示在树最上层，目录可展开、文件可点击。 */
+  class Root(val name: String, val fi: Fi)
 
   val tree: TreeElement = TreeElement(
     TreeElement.TreeStyle(Styles.defaultTree.plus, Styles.defaultTree.minus, Styles.flatOver).apply {
@@ -42,12 +46,13 @@ class FileTree @JvmOverloads constructor(
     refresh(initiallyExpanded)
   }
 
-  /** 重新读取 [root] 的内容；[expand] 为真时展开所有目录。 */
+  /** 重新读取 [roots] 的内容；[expand] 为真时展开所有目录。 */
   @JvmOverloads
   fun refresh(expand: Boolean = false) {
     tree.clearChildren()
-    for (child in childrenOf(root)) {
-      val node = nodeOf(child)
+    for (root in roots) {
+      if (!root.fi.exists()) continue
+      val node = if (root.fi.isDirectory) dirNode(root.name, root.fi) else fileNode(root.name, root.fi)
       tree.add(node)
       if (expand) node.expandAll()
     }
@@ -65,23 +70,33 @@ class FileTree @JvmOverloads constructor(
       .filter { it.isDirectory || fileFilter(it) }
       .sortedWith(compareBy<Fi>({ if (it.isDirectory) 0 else 1 }, { it.name().lowercase() }))
 
-  private fun nodeOf(fi: Fi): TreeElement.TreeElementNode {
-    val label = Label(fi.name(), Styles.defaultLabel)
-    val node = TreeElement.TreeElementNode(label)
+  private fun dirNode(label: String, fi: Fi): TreeElement.TreeElementNode {
+    val text = Label(label, Styles.defaultLabel)
+    val node = TreeElement.TreeElementNode(text)
     node.setObject(fi)
-    node.setIcon(if (fi.isDirectory) Icon.folderSmall else Icon.fileSmall)
-    if (fi.isDirectory) {
-      // 目录不参与选中：选中态只留给文件；点击目录名也能展开/折叠。
-      node.setSelectable(false)
-      node.children { add ->
-        for (child in childrenOf(fi)) add.get(nodeOf(child))
-      }
-      label.clicked { node.isExpanded = !node.isExpanded }
-    } else {
-      label.clicked {
-        tree.selection.set(node)
-        onSelect(fi)
-      }
+    node.setIcon(Icon.folderSmall)
+    // 目录不参与选中：选中态只留给文件；点击目录名也能展开/折叠。
+    node.setSelectable(false)
+    node.children { add ->
+      for (child in childrenOf(fi)) add.get(nodeOf(child))
+    }
+    text.clicked { node.isExpanded = !node.isExpanded }
+    return node
+  }
+
+  private fun nodeOf(fi: Fi): TreeElement.TreeElementNode {
+    if (fi.isDirectory) return dirNode(fi.name(), fi)
+    return fileNode(fi.name(), fi)
+  }
+
+  private fun fileNode(label: String, fi: Fi): TreeElement.TreeElementNode {
+    val text = Label(label, Styles.defaultLabel)
+    val node = TreeElement.TreeElementNode(text)
+    node.setObject(fi)
+    node.setIcon(Icon.fileSmall)
+    text.clicked {
+      tree.selection.set(node)
+      onSelect(fi)
     }
     return node
   }

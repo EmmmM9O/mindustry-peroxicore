@@ -152,6 +152,7 @@ subprojects {
       }
       archiveFileName.set("${project.packageName()}-origin.jar")
       from("assets/") { include("**") }
+      from("docs") { into("docs") }
     }
 
     val pkgName = project.packageName()

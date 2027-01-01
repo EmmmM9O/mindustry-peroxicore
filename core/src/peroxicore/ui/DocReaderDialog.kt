@@ -12,8 +12,9 @@ import universe.ui.markdown.*
 /**
  * 游戏内 Markdown 文档阅读器。
  *
- * 左侧是用 [FileTree] 浏览 mod 内 `docs/` 目录的文件树，右侧用 UniverseKit 的 [Markdown] 渲染
- * 选中的文档。`docs/` 由 `:core` 的 `processResources` 打进 mod jar 根目录，运行时从 mod 根目录读。
+ * 左侧是用 [FileTree] 浏览所有已启用 mod 内 `docs/` 目录的文件树（每个 mod 一个根节点，显示
+ * mod 的显示名），右侧用 UniverseKit 的 [Markdown] 渲染选中的文档。`docs/` 由各 mod 的
+ * `processResources` 打进 jar 根目录，运行时从 mod 根目录读。
  */
 class DocReaderDialog : PMobileDialog("文档") {
 
@@ -65,12 +66,12 @@ class DocReaderDialog : PMobileDialog("文档") {
       setOverscroll(false, false)
     }
 
-    val root = docsRoot()
-    if (root == null || !root.exists()) {
+    val roots = docRoots()
+    if (roots.isEmpty()) {
       cont.add(Label("找不到 docs 目录", Styles.defaultLabel)).center().grow()
     } else {
       val tree = FileTree(
-        root = root,
+        roots = roots,
         fileFilter = { it.extEquals("md") || it.extEquals("markdown") },
         onSelect = { openDocument(it) },
         initiallyExpanded = true,
@@ -83,7 +84,8 @@ class DocReaderDialog : PMobileDialog("文档") {
         split.add(documentPane).grow()
       }.grow()
 
-      firstMarkdown(root)?.let { openDocument(it) }
+      // 只默认打开 Welcome 文档，不自动打开其它文档。
+      welcomeDoc(roots)?.let { openDocument(it) }
     }
     closeOnBackKey = true
   }
@@ -100,10 +102,32 @@ class DocReaderDialog : PMobileDialog("文档") {
     documentPane.updateVisualScroll()
   }
 
-  private fun firstMarkdown(root: Fi): Fi? {
-    val files = ArrayList<Fi>()
-    root.walk { if (it.extEquals("md") || it.extEquals("markdown")) files.add(it) }
-    return files.sortedBy { it.path() }.firstOrNull()
+  /** 所有 `docs/` 下的子文件夹作为顶层根节点（如 `ciallo`、`ponder`）直接列在树根，并附带 docs 直系文件。 */
+  private fun docRoots(): List<FileTree.Root> {
+    val mods = Vars.mods ?: return emptyList()
+    val out = ArrayList<FileTree.Root>()
+    mods.orderedMods().each { mod ->
+      val docs = mod.root.child("docs")
+      if (!docs.exists() || !docs.isDirectory) return@each
+      for (child in docs.list()) {
+        if (child.isDirectory) {
+          out.add(FileTree.Root(child.name(), child))
+        } else if (child.extEquals("md") || child.extEquals("markdown")) {
+          out.add(FileTree.Root(child.name(), child))
+        }
+      }
+    }
+    return out
+  }
+
+  /** 找到唯一的 Welcome 文档（`Welcome.md`），没有则返回 null。 */
+  private fun welcomeDoc(roots: List<FileTree.Root>): Fi? {
+    for (root in roots) {
+      val files = ArrayList<Fi>()
+      if (root.fi.isDirectory) root.fi.walk { files.add(it) } else files.add(root.fi)
+      files.firstOrNull { it.nameWithoutExtension().equals("Welcome", ignoreCase = true) }?.let { return it }
+    }
+    return null
   }
 
   /**
@@ -174,8 +198,6 @@ class DocReaderDialog : PMobileDialog("文档") {
     /** 正文字体缺失字符的替代文本（font.woff 没有 U+2192 箭头，用 ASCII `->` 代替）。 */
     private val REPLACEMENTS = mapOf('\u2192' to "->")
 
-    /** mod 根目录下的 `docs/`；打包时由 `:core` 的 `processResources` 拷入。 */
-    @JvmStatic
-    fun docsRoot(): Fi? = Vars.mods?.getMod(PeroxiCore::class.java)?.root?.child("docs")
+
   }
 }

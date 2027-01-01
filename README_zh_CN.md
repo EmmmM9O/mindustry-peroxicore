@@ -26,13 +26,8 @@ PeroxiCore —— 领航 Mindustry 模组开发的 Kotlin 先锋。
 | `compiler-plugin` | K2 编译器插件（FIR + IR）。                                                                                   |
 | `core`            | Core 模块。                                                                                                   |
 | `ponder`          | [Ponder](https://create.fandom.com/wiki/Ponder) 风格的游戏内场景：用声明式 DSL 在运行的游戏中搭建并讲解方块。 |
-
-### 计划中
-
-| 模块       | 说明                                        |
-|------------|---------------------------------------------|
-| `lwjgl`    | LWJGL 模块。                                |
-| `graphics` | 构建在 `lwjgl` 之上的高层图形与着色器抽象。 |
+| `lwjgl`    | LWJGL 模块。支持安卓和桌面端     |
+| `lwjgl-font`    | 完整的Freetype和Harfbuzz 支持连字渲染 与core模块的CodeArea联动  |
 
 ---
 
@@ -149,10 +144,27 @@ PonderJava.register(
   });
 
 ```
+Or Ciallo
+Ciallo 是嵌在 `core` 里的无类型脚本语言，换行分句：一条语句就是一条链，如 `build @Blocks.duo at(4, 3) config null`。
+`@x` 是延迟解析的名字字面量，`@x local/mount/set` 负责定义与赋值，时间字面量按 `1s = 60t` 换算。
+Ciallo 也能这样描述一个 Ponder 场景：
+```
+target @Blocks.itemSource
+tag "blocks"
+duration 10s
+world(11, 11) {
+  fillFloor @Blocks.stone
+}
 
+frame(1s) {
+  at(5, 5) build @Blocks.itemSource
+  build @Blocks.duo config @Items.copper at(5, 8)
+}
 
-坐标写作 `(x at y)`，区域写作 `(range by range)`，完整语法见 `PositionDsl`。场景运行在世界的一份
-沙盒副本上（`PonderGroups` 会替换全部 `Groups` 表以及 `freeQueue`），因此不会碰到玩家真正的存档。
+frame(2s) {
+  at(5, 5).showConfig()
+}
+```
 
 ---
 
@@ -167,7 +179,6 @@ PonderJava.register(
 ## 文档
 
 - **TODO**：模块结构、注解流水线与 Ponder DSL 的完整文字教程仍在编写中。
-- **TODO**：面向 Java 的 API 文档尚未生成。
 
 ---
 
