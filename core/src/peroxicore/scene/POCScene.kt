@@ -220,7 +220,8 @@ class POCScene : Scene{
    * 的最后统一渲染，所以即使元素被后来的 UI 盖住也能看见。
    *
    * [label] 非空时在元素旁显示说明框，并用引导线连到元素边缘；[labelSide] 指定方向
-   * （`auto` / `top` / `bottom` / `left` / `right`），[showBox] 为 false 时只显示标签与引导线。
+   * （[Align] 的 `top` / `bottom` / `left` / `right`，其余如默认的 [Align.center] 自动挑边），
+   * [showBox] 为 false 时只显示标签与引导线。
    */
   @JvmOverloads
   fun highlight(
@@ -232,7 +233,7 @@ class POCScene : Scene{
     interp: Interp = Interp.smooth,
     onFinish: (() -> Unit)? = null,
     label: String? = null,
-    labelSide: String = "auto",
+    labelSide: Int = Align.center,
     showBox: Boolean = true,
   ): ElementHighlight{
     val existing = findHighlight(element)
@@ -267,7 +268,7 @@ class POCScene : Scene{
     color: Color = Pal.accent,
     hold: Float = 0.12f,
     fade: Float = 0.9f,
-    side: String = "auto",
+    side: Int = Align.center,
     interp: Interp = Interp.smooth,
     onFinish: (() -> Unit)? = null,
   ): ElementHighlight =
@@ -297,8 +298,9 @@ class POCScene : Scene{
    * 由本场景在 [act] 里推进、在 [draw] 的最后统一渲染），返回的 [ElementClickIndicator]
    * 与高亮一样支持 `onFinish`。
    *
-   * [anchor] 决定贴图在元素边界内的方位：`center`（默认）/ `top` / `bottom` / `left` /
-   * `right` / `topLeft` / `topRight` / `bottomLeft` / `bottomRight`。
+   * [anchor] 决定贴图在元素边界内的方位（[Align] 位标志）：`Align.center`（默认）/ `Align.top` /
+   * `Align.bottom` / `Align.left` / `Align.right` / `Align.topLeft` / `Align.topRight` /
+   * `Align.bottomLeft` / `Align.bottomRight`。
    */
   @JvmOverloads
   fun clickIndicator(
@@ -306,7 +308,7 @@ class POCScene : Scene{
     hold: Float = 0.12f,
     fade: Float = 0.9f,
     size: Float = 48f,
-    anchor: String = "center",
+    anchor: Int = Align.center,
     color: Color = Pal.accent,
     interp: Interp = Interp.smooth,
     onFinish: (() -> Unit)? = null,

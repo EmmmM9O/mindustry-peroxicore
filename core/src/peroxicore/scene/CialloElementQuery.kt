@@ -3,6 +3,7 @@ package peroxicore.scene
 import arc.*
 import arc.scene.*
 import arc.scene.ui.*
+import arc.util.*
 import peroxicore.ciallo.*
 import peroxicore.ciallo.host.*
 import peroxicore.ciallo.value.*
@@ -134,8 +135,8 @@ class CialloElementQuery(
         "imageButton" -> element.step(CialloQueryStep.ImageButtonStep(textArg(name, args)))
         "textButton" -> element.step(CialloQueryStep.TextButtonStep(textArg(name, args)))
         "highlight" -> {
-          val label = args.getOrNull(0)?.let { (it as? CialloStr)?.value }
-          val side = args.getOrNull(1)?.let { (it as? CialloStr)?.value } ?: "auto"
+          val label = args.getOrNull(0)?.let { (context.resolve(it) as? CialloStr)?.value }
+          val side = args.getOrNull(1)?.let { context.int(it, "highlight side") } ?: Align.center
           element.resolve()?.let { (Core.scene as? POCScene)?.highlight(it, label = label, labelSide = side) }
           CialloNil.INSTANCE
         }
@@ -145,7 +146,7 @@ class CialloElementQuery(
           val hold = args.getOrNull(0)?.let { numberValue(it) } ?: 0.12f
           val fade = args.getOrNull(1)?.let { numberValue(it) } ?: 0.9f
           val size = args.getOrNull(2)?.let { numberValue(it) } ?: 48f
-          val anchor = args.getOrNull(3)?.let { (it as? CialloStr)?.value } ?: "center"
+          val anchor = args.getOrNull(3)?.let { context.int(it, "clickIndicator anchor") } ?: Align.center
           element.resolve()?.let {
             (Core.scene as? POCScene)?.clickIndicator(it, hold = hold, fade = fade, size = size, anchor = anchor)
           }
@@ -154,8 +155,8 @@ class CialloElementQuery(
         "label" -> {
           // `dialog child 2 label "说明"` — shows the text beside the resolved element with a leader
           // line, matching Element.label from the Ponder scene surface.
-          val text = args.firstOrNull()?.let { (it as? CialloStr)?.value } ?: ""
-          val side = args.getOrNull(1)?.let { (it as? CialloStr)?.value } ?: "auto"
+          val text = args.firstOrNull()?.let { (context.resolve(it) as? CialloStr)?.value } ?: ""
+          val side = args.getOrNull(1)?.let { context.int(it, "label side") } ?: Align.center
           element.resolve()?.let { (Core.scene as? POCScene)?.label(it, text, side = side) }
           CialloNil.INSTANCE
         }
