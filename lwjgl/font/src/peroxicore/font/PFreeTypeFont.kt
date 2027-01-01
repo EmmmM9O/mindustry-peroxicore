@@ -1,5 +1,6 @@
 package peroxicore.font
 
+import arc.*
 import arc.graphics.*
 import arc.graphics.g2d.*
 import arc.util.*
@@ -57,6 +58,11 @@ private constructor(
 
   private val glyphCache = HashMap<Int, GlyphData>()
 
+  /** 缺字回退字体（中文等）：主字体没有的码点交给它 shape，绘制时用它自己的图集。 */
+  private var fallbackFace: PFreeTypeFont? = null
+  private var fallbackResolved = false
+  private var fallbackEnabled = true
+
   // vertex scratch buffer: (xy + color + uv + mixColor) * 4 verts = 24 floats per glyph
   private var verts = FloatArray(6 * 4 * 64)
 
@@ -81,6 +87,8 @@ private constructor(
     val y: Float,
     val advanceX: Float,
     val advanceY: Float,
+    /** 0 = 主字体，1 = 缺字回退字体。绘制时按它切换到对应的字形图集。 */
+    val source: Int = 0,
   )
 
   /** Shapes a single logical line (must not contain newlines) and returns its placed glyphs. */
@@ -93,6 +101,32 @@ private constructor(
    * caret position computed by counting characters. Labels keep them on.
    */
   fun shape(text: CharSequence, ligatures: Boolean): List<ShapedGlyph> {
+    if (text.isEmpty()) return emptyList()
+    val fb = fallbackFont()
+    if (fb == null) return shapePrimary(text, ligatures)
+
+    val out = ArrayList<ShapedGlyph>(32)
+    val offsets = utf8ByteOffsets(text)
+    var runStart = 0
+    var runSource = sourceOf(Character.codePointAt(text, 0), fb)
+    var penX = 0f
+    var i = 0
+    while (i < text.length) {
+      val cp = Character.codePointAt(text, i)
+      val src = sourceOf(cp, fb)
+      if (src != runSource) {
+        penX = appendRun(out, text.subSequence(runStart, i), runSource, fb, ligatures, offsets[runStart], penX)
+        runStart = i
+        runSource = src
+      }
+      i += Character.charCount(cp)
+    }
+    appendRun(out, text.subSequence(runStart, text.length), runSource, fb, ligatures, offsets[runStart], penX)
+    return out
+  }
+
+  /** 只用本 face（主字体）shape 一段文本。 */
+  private fun shapePrimary(text: CharSequence, ligatures: Boolean): List<ShapedGlyph> {
     if (text.isEmpty()) return emptyList()
     val utf8 = encodeUtf8(text)
     try {
@@ -130,6 +164,93 @@ private constructor(
     } finally {
       freeUtf8(utf8)
     }
+  }
+
+  /** 码点属于主字体返回 0；主字体缺失但回退字体有则返回 1；两边都没有也按 0（显示为空白）。 */
+  private fun sourceOf(cp: Int, fallback: PFreeTypeFont): Int {
+    if (FreeType.FT_Get_Char_Index(face, cp.toLong()) != 0) return 0
+    if (FreeType.FT_Get_Char_Index(fallback.face, cp.toLong()) != 0) return 1
+    return 0
+  }
+
+  private fun appendRun(
+    out: MutableList<ShapedGlyph>,
+    part: CharSequence,
+    source: Int,
+    fallback: PFreeTypeFont,
+    ligatures: Boolean,
+    byteBase: Int,
+    penX: Float,
+  ): Float {
+    val target = if (source == 0) this else fallback
+    val glyphs = target.shapePrimary(part, ligatures)
+    for (g in glyphs) {
+      out.add(
+        ShapedGlyph(
+          g.glyph,
+          g.cluster + byteBase,
+          g.x + penX,
+          g.y,
+          g.advanceX,
+          g.advanceY,
+          source,
+        )
+      )
+    }
+    return if (glyphs.isEmpty()) penX else penX + target.width(glyphs)
+  }
+
+  /**
+   * 每个字符索引对应的 UTF-8 字节偏移（末尾再补一项总字节数）。HarfBuzz 的 cluster 是字节偏移，
+   * 分段 shape 的 run 必须把 cluster 平移回整行的字节坐标，光标/高亮下标才对得上。
+   */
+  private fun utf8ByteOffsets(text: CharSequence): IntArray {
+    val out = IntArray(text.length + 1)
+    var byte = 0
+    var i = 0
+    while (i < text.length) {
+      out[i] = byte
+      val c = text[i]
+      val len =
+        when {
+          c.code < 0x80 -> 1
+          c.code < 0x800 -> 2
+          Character.isHighSurrogate(c) && i + 1 < text.length -> 4
+          else -> 3
+        }
+      if (len == 4) out[i + 1] = byte
+      byte += len
+      i += if (len == 4) 2 else 1
+    }
+    out[text.length] = byte
+    return out
+  }
+
+  /** 懒加载缺字回退字体：游戏自带的 `fonts/font.woff`（含 CJK）。 */
+  private fun fallbackFont(): PFreeTypeFont? {
+    if (!fallbackEnabled) return null
+    if (fallbackResolved) return fallbackFace
+    fallbackResolved = true
+    fallbackFace =
+      runCatching {
+        // 不能依赖 Core.files.internal(...).exists()：桌面端 internal 指向工作目录，那里没有
+        // fonts/font.woff；资源在游戏 jar / classpath 上，必须走类加载器。
+        val raw =
+          (Thread.currentThread().contextClassLoader ?: javaClass.classLoader)
+            ?.getResourceAsStream("fonts/font.woff")
+            ?.use { it.readBytes() }
+            ?: Core.files.internal("fonts/font.woff").readBytes()
+        loadFallbackBytes(raw)
+      }.onFailure { Log.err("PFreeTypeFont: failed to load fallback font", it) }.getOrNull()
+    return fallbackFace
+  }
+
+  /** 先按原字节直接交给 FreeType；若是 WOFF 且该 FreeType 构建不支持 zlib，再自己解包成 TTF 重试。 */
+  private fun loadFallbackBytes(raw: ByteArray): PFreeTypeFont {
+    val direct = runCatching { load(raw, size, atlasWidth, atlasHeight, atlasPadding) }.getOrNull()
+    if (direct != null) return direct.also { it.fallbackEnabled = false }
+    val ttf = woffToTtf(raw) ?: throw ArcRuntimeException("PFreeTypeFont: unsupported fallback font format")
+    return load(ttf, size, atlasWidth, atlasHeight, atlasPadding).also { it.fallbackEnabled = false }
   }
 
   /** Total horizontal advance (pixels) of a shaped line. */
@@ -255,8 +376,34 @@ private constructor(
     tint: FloatArray? = null,
   ) {
     if (glyphs.isEmpty()) return
-    var count = start
-    for (i in 0 until glyphs.size) {
+    var i = 0
+    var first = true
+    while (i < glyphs.size) {
+      val source = glyphs[i].source
+      var j = i + 1
+      while (j < glyphs.size && glyphs[j].source == source) j++
+      val target = if (source == 0) this else (fallbackFace ?: this)
+      target.drawRange(glyphs, i, j, baseX, baseY, colorPacked, scaleX, scaleY, tint, if (first) start else 0)
+      first = false
+      i = j
+    }
+  }
+
+  /** 把 [from, to) 同一字体的字形一次性上传到一个 atlas。 */
+  private fun drawRange(
+    glyphs: List<ShapedGlyph>,
+    from: Int,
+    to: Int,
+    baseX: Float,
+    baseY: Float,
+    colorPacked: Float,
+    scaleX: Float,
+    scaleY: Float,
+    tint: FloatArray?,
+    initial: Int,
+  ) {
+    var count = initial
+    for (i in from until to) {
       val shaped = glyphs[i]
       val g = glyphData(shaped.glyph) ?: continue
       if (count + 24 > verts.size) verts = verts.copyOf((verts.size + 24) * 2)
@@ -273,7 +420,7 @@ private constructor(
           scaleY,
         )
     }
-    if (count > start) {
+    if (count > initial) {
       Draw.vert(atlasTexture, verts, 0, count)
     }
   }
@@ -354,6 +501,8 @@ private constructor(
   }
 
   override fun dispose() {
+    fallbackFace?.dispose()
+    fallbackFace = null
     HarfBuzz.hb_buffer_destroy(hbBuffer)
     HarfBuzz.hb_font_destroy(hbFont)
     FreeType.FT_Done_Face(face)
@@ -446,6 +595,101 @@ private constructor(
             .end(HarfBuzz.HB_FEATURE_GLOBAL_END)
         }
       }
+    }
+
+    /**
+     * WOFF1 → 标准 sfnt/TTF 字节的转换；输入不是 WOFF（比如已经是 TTF）时返回 `null`。
+     *
+     * WOFF 的每张表是独立 zlib 压缩的，这里用 JDK 的 Inflater 解压后按 sfnt 布局重新拼装，
+     * 这样即使 LWJGL 的 FreeType 未编译 zlib 支持也能加载游戏自带的 `font.woff`。
+     */
+    @JvmStatic
+    fun woffToTtf(data: ByteArray): ByteArray? {
+      if (data.size < 44) return null
+      if (data[0] != 'w'.code.toByte() || data[1] != 'O'.code.toByte() ||
+        data[2] != 'F'.code.toByte() || data[3] != 'F'.code.toByte()
+      ) return null
+
+      val buf = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.BIG_ENDIAN)
+      val flavor = buf.getInt(4)
+      val numTables = buf.getShort(12).toInt() and 0xffff
+      if (numTables <= 0 || 44 + numTables * 20 > data.size) return null
+
+      class Entry(val tag: Int, val offset: Int, val compLength: Int, val origLength: Int, val checksum: Int)
+
+      val entries = ArrayList<Entry>(numTables)
+      var pos = 44
+      repeat(numTables) {
+        val tag = buf.getInt(pos)
+        val offset = buf.getInt(pos + 4)
+        val compLength = buf.getInt(pos + 8)
+        val origLength = buf.getInt(pos + 12)
+        val checksum = buf.getInt(pos + 16)
+        if (offset < 0 || compLength < 0 || origLength < 0 ||
+          offset.toLong() + compLength > data.size || compLength > origLength
+        ) return null
+        entries.add(Entry(tag, offset, compLength, origLength, checksum))
+        pos += 20
+      }
+
+      val tableData = arrayOfNulls<ByteArray>(numTables)
+      for (i in 0 until numTables) {
+        val e = entries[i]
+        tableData[i] =
+          if (e.compLength == e.origLength) {
+            data.copyOfRange(e.offset, e.offset + e.origLength)
+          } else {
+            val inflater = java.util.zip.Inflater()
+            try {
+              inflater.setInput(data, e.offset, e.compLength)
+              val out = ByteArray(e.origLength)
+              var written = 0
+              while (written < e.origLength && !inflater.finished()) {
+                val n = inflater.inflate(out, written, e.origLength - written)
+                if (n == 0) break
+                written += n
+              }
+              if (written != e.origLength) return null
+              out
+            } finally {
+              inflater.end()
+            }
+          }
+      }
+
+      val sorted = (0 until numTables).sortedBy { entries[it].tag.toLong() and 0xffffffffL }
+      var searchRange = 1
+      var entrySelector = 0
+      while (searchRange * 2 <= numTables) {
+        searchRange *= 2
+        entrySelector++
+      }
+      searchRange *= 16
+      val rangeShift = numTables * 16 - searchRange
+
+      val total = 12 + numTables * 16 + tableData.sumOf { ((it!!.size + 3) and -4) }
+      val out = java.nio.ByteBuffer.allocate(total).order(java.nio.ByteOrder.BIG_ENDIAN)
+      out.putInt(flavor)
+      out.putShort(numTables.toShort())
+      out.putShort(searchRange.toShort())
+      out.putShort(entrySelector.toShort())
+      out.putShort(rangeShift.toShort())
+
+      var dataOffset = 12 + numTables * 16
+      for (idx in sorted) {
+        val e = entries[idx]
+        out.putInt(e.tag)
+        out.putInt(e.checksum)
+        out.putInt(dataOffset)
+        out.putInt(e.origLength)
+        dataOffset += (e.origLength + 3) and -4
+      }
+      for (idx in sorted) {
+        val td = tableData[idx]!!
+        out.put(td)
+        repeat(((td.size + 3) and -4) - td.size) { out.put(0) }
+      }
+      return out.array()
     }
 
     /** Loads a font face from a filesystem path (see [load]). */

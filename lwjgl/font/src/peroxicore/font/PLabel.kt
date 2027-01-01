@@ -251,7 +251,7 @@ class PLabel(font: PFreeTypeFont, text: CharSequence = "") : Element() {
   }
 
   private fun offsetGlyph(g: PFreeTypeFont.ShapedGlyph, dx: Float): PFreeTypeFont.ShapedGlyph =
-    PFreeTypeFont.ShapedGlyph(g.glyph, g.cluster, g.x + dx, g.y, g.advanceX, g.advanceY)
+    PFreeTypeFont.ShapedGlyph(g.glyph, g.cluster, g.x + dx, g.y, g.advanceX, g.advanceY, g.source)
 
   private fun tokenize(s: String): List<String> {
     val tokens = ArrayList<String>()
@@ -327,11 +327,14 @@ class PLabel(font: PFreeTypeFont, text: CharSequence = "") : Element() {
     // baseline, so dropping by capHeight puts the capitals where the layout expects them. Using
     // FreeType's ascender here (taller than cap height) pushed the text below its line box.
     val cap = effCapHeight()
+    // 首行的 cap 顶位置。底部对齐时首行框顶 = contentY + totalH；垂直居中时先把整块
+    // totalH 居中，再回到首行顶。之前误用了 lineHeight 而不是 totalH，多行文本只有最后
+    // 一两行落在可视区（行号 gutter 只看到 1 2）。
     val firstLineTop =
       when {
         (labelAlign and Align.top) != 0 -> contentY + contentH
-        (labelAlign and Align.bottom) != 0 -> contentY + (contentH - totalH) + lineHeight
-        else -> contentY + (contentH - totalH) / 2f + lineHeight
+        (labelAlign and Align.bottom) != 0 -> contentY + totalH
+        else -> contentY + (contentH - totalH) / 2f + totalH
       }
 
     for (li in l.indices) {
