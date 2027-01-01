@@ -25,6 +25,7 @@ import mindustry.ui.*
 import mindustry.ui.dialogs.*
 import peroxicore.ponder.*
 import peroxicore.ponder.scene.*
+import peroxicore.gen.*;
 
 class TimelineBar : Element() {
   var barName = ""
@@ -250,6 +251,7 @@ open class PonderDialog :
     },
   ) {
   var marginSize = 80f
+  var imageSize = 40f
   val view = Table()
   val world =
     object : WidgetGroup() {
@@ -286,34 +288,51 @@ open class PonderDialog :
     bar.right().bottom()
 
     bar
-      .button(Icon.left, style1) {
+      .button(PTex.leftDepth, style1, imageSize) {
+        PonderCore.jumpTo(1)
+      }
+      .size(marginSize)
+      .get()
+      .apply {
+        name = "start"
+      }
+    bar
+      .button(PTex.left, style1, imageSize) {
         PonderCore.previous()
       }
       .size(marginSize)
       .get()
       .apply {
         name = "previous"
-        resizeImage(marginSize)
+//        resizeImage(marginSize)
       }
     bar
-      .button(Icon.right, style1) {
+      .button(PTex.right, style1, imageSize) {
         PonderCore.next()
       }
       .size(marginSize)
       .get()
       .apply {
         name = "next"
-        resizeImage(marginSize)
+//        resizeImage(marginSize)
       }
     bar
-      .button(Icon.refresh, style1) {
+      .button(PTex.rightDepth, style1, imageSize) {
+        PonderCore.jumpTo(PonderCore.scene?.timeline?.marks?.size ?: 0)
+      }
+      .size(marginSize)
+      .get()
+      .apply {
+        name = "end"
+      }
+    bar
+      .button(PTex.time, style1, imageSize) {
         PonderCore.restart()
       }
       .size(marginSize)
       .get()
       .apply {
         name = "restart"
-        resizeImage(marginSize)
       }
     bar
       .button(Icon.info, style1) {

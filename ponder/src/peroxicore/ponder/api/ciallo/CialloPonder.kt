@@ -146,6 +146,7 @@ object CialloPonder {
       "click" to "ui(\"next\").click()",
       "highlight" to "ui(\"next\").highlight()",
       "clickIndicator" to "at(4, 4).clickIndicator() / ui(\"next\").clickIndicator()",
+      "playEffect" to "at(4, 4) playEffect @Fx.placeBlock",
       "label" to "ui(\"next\") label \"说明\"",
       "slideTo" to "ui(\"speed\").slideTo(0.5)",
       "config" to "config child 5 child 5 click()",

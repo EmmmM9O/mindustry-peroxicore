@@ -2,6 +2,7 @@ package peroxicore.ui
 
 import arc.scene.*
 import arc.scene.ui.*
+import arc.scene.ui.layout.*
 import arc.util.pooling.*
 import mindustry.ui.*
 import org.commonmark.node.*
@@ -120,5 +121,7 @@ open class PCodeBlockProvider @JvmOverloads constructor(
         )
       )
     }
+    // 代码块画完后必须换行，否则紧随其后的段落会排到同一行并被压成 0 宽。
+    row(Scl.scl(mdStyle.paragraphPadding))
   }
 }

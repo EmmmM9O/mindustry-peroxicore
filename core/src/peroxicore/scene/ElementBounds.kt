@@ -12,6 +12,7 @@ import arc.util.pooling.*
 import mindustry.graphics.*
 import mindustry.ui.*
 import peroxicore.*
+import peroxicore.gen.*
 
 /**
  * [Element] 范围的查询与绘制。
@@ -140,8 +141,8 @@ class ElementHighlight(
   var interp: Interp = Interp.smooth,
   /** 可选的说明文字；非空时在元素旁绘制标签与引导线。 */
   var label: String? = null,
-  /** 说明框相对元素的方向：`top` / `bottom` / `left` / `right` / `auto`。 */
-  var labelSide: String = "auto",
+  /** 说明框相对元素的方向：`Align.top` / `Align.bottom` / `Align.left` / `Align.right`；其余值（如默认的 `Align.center`）自动挑边。 */
+  var labelSide: Int = Align.center,
   /** 是否同时描元素外框。只想要「标签 + 引导线」时设为 false。 */
   var showBox: Boolean = true,
 ){
@@ -229,9 +230,12 @@ class ElementHighlight(
       val boxH = layout.height + padY * 2f
       val gap = Scl.scl(14f)
 
-      val sides = when(labelSide.lowercase()){
-        "top", "bottom", "left", "right" -> listOf(labelSide.lowercase())
-        else -> listOf("right", "left", "top", "bottom")
+      val sides = when{
+        Align.isTop(labelSide) -> listOf(Align.top)
+        Align.isBottom(labelSide) -> listOf(Align.bottom)
+        Align.isLeft(labelSide) -> listOf(Align.left)
+        Align.isRight(labelSide) -> listOf(Align.right)
+        else -> listOf(Align.right, Align.left, Align.top, Align.bottom)
       }
       var side = sides.first()
       var box = Rect()
@@ -253,15 +257,15 @@ class ElementHighlight(
       val anchor = Tmp.v1
       val border = Tmp.v2
       when(side){
-        "top" -> {
+        Align.top -> {
           anchor.set(box.x + box.width / 2f, box.y)
           border.set(bounds.x + bounds.width / 2f, bounds.y + bounds.height)
         }
-        "bottom" -> {
+        Align.bottom -> {
           anchor.set(box.x + box.width / 2f, box.y + box.height)
           border.set(bounds.x + bounds.width / 2f, bounds.y)
         }
-        "left" -> {
+        Align.left -> {
           anchor.set(box.x + box.width, box.y + box.height / 2f)
           border.set(bounds.x, bounds.y + bounds.height / 2f)
         }
@@ -292,12 +296,12 @@ class ElementHighlight(
     }
   }
 
-  /** 标签框位置（舞台坐标，左下角），放在 [bounds] 的 [side] 一侧。 */
-  private fun labelBox(bounds: Rect, width: Float, height: Float, gap: Float, side: String): Rect =
+  /** 标签框位置（舞台坐标，左下角），放在 [bounds] 的 [side] 一侧（[Align] 的单个方向位）。 */
+  private fun labelBox(bounds: Rect, width: Float, height: Float, gap: Float, side: Int): Rect =
     when(side){
-      "top" -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y + bounds.height + gap, width, height)
-      "bottom" -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y - gap - height, width, height)
-      "left" -> Rect(bounds.x - gap - width, bounds.y + bounds.height / 2f - height / 2f, width, height)
+      Align.top -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y + bounds.height + gap, width, height)
+      Align.bottom -> Rect(bounds.x + bounds.width / 2f - width / 2f, bounds.y - gap - height, width, height)
+      Align.left -> Rect(bounds.x - gap - width, bounds.y + bounds.height / 2f - height / 2f, width, height)
       else -> Rect(bounds.x + bounds.width + gap, bounds.y + bounds.height / 2f - height / 2f, width, height)
     }
 
@@ -321,38 +325,6 @@ class ElementHighlight(
  * 图片本身缺失时不抛异常，只是不画。
  */
 object ClickIndicatorSprite{
-
-  /** 贴图文件名（不含目录与后缀；Mindustry 打包 mod 贴图时只用文件名，不带目录）。 */
-  const val NAME = "click"
-
-  /** 候选 atlas 区域名：带 mod 前缀的优先，其次是原始名。 */
-  private val candidates = listOf("${PeroxiCore.MOD_NAME}-$NAME")
-
-  /** 缓存解析结果，惰性初始化；贴图缺失时记一次 null，避免每帧重复查表。 */
-  private var resolved = false
-  private var regionCache: TextureRegion? = null
-
-  /** 解析到的贴图区域，缺失时返回 null。 */
-  @JvmStatic
-  fun region(): TextureRegion?{
-    if(!resolved){
-      val atlas = Core.atlas ?: return null
-      resolved = true
-      regionCache =
-        candidates.firstNotNullOfOrNull { name ->
-          if(atlas.has(name)) atlas.find(name)?.takeIf { it.found() } else null
-        }
-    }
-    return regionCache
-  }
-
-  /** 贴图不可用时清掉缓存；例如 atlas 重载后。 */
-  @JvmStatic
-  fun reset(){
-    resolved = false
-    regionCache = null
-  }
-
   /**
    * 在当前批次投影下画一个中心在 ([cx], [cy]) 的点击指示图。
    *
@@ -369,10 +341,9 @@ object ClickIndicatorSprite{
     alpha: Float = 1f,
     color: Color = Color.white,
   ){
-    val region = region() ?: return
     if(size <= 0f || alpha <= 0f) return
     Draw.color(Tmp.c1.set(color).a(color.a * alpha))
-    Draw.rect(region, cx, cy, size, size)
+    PTex.click.draw(cx, cy, size, size)
     Draw.color()
   }
 }
@@ -382,7 +353,7 @@ object ClickIndicatorSprite{
  *
  * 与 [ElementHighlight] 的区别是它画的是 [ClickIndicatorSprite] 那张"点击"贴图，而不是描框；
  * 标签/外框都不画。位置跟随 [element] 的当前舞台边界（元素移动时贴图跟着走），
- * [anchor] 决定贴图落在元素内的哪个方位，默认 `center`。
+ * [anchor] 决定贴图落在元素内的哪个方位，默认 [Align.center]。
  */
 class ElementClickIndicator(
   val element: Element,
@@ -390,8 +361,8 @@ class ElementClickIndicator(
   var fade: Float = 0.9f,
   /** 贴图边长（未乘 UI 缩放，绘制时走 [Scl.scl]）。 */
   var size: Float = 48f,
-  /** 贴图在元素内的方位：`center` / `top` / `bottom` / `left` / `right` / `topLeft` ... */
-  var anchor: String = "center",
+  /** 贴图在元素内的方位，取 [Align] 的位标志，例如 `Align.center` / `Align.topLeft`。 */
+  var anchor: Int = Align.center,
   var color: Color = Color(Pal.accent),
   /** 淡出曲线，默认 [Interp.smooth]。 */
   var interp: Interp = Interp.smooth,
@@ -445,21 +416,21 @@ class ElementClickIndicator(
     ClickIndicatorSprite.draw(point.x, point.y, Scl.scl(size), a, color)
   }
 
-  /** 元素边界内 [anchor] 指定的舞台坐标点（[Rect] 是左下角原点）。 */
-  private fun anchorPoint(bounds: Rect, anchor: String): Vec2{
-    val cx = bounds.x + bounds.width / 2f
-    val cy = bounds.y + bounds.height / 2f
-    return when(anchor.lowercase().replace("_", "").replace("-", "")){
-      "topleft" -> Tmp.v1.set(bounds.x, bounds.y + bounds.height)
-      "topright" -> Tmp.v1.set(bounds.x + bounds.width, bounds.y + bounds.height)
-      "bottomleft" -> Tmp.v1.set(bounds.x, bounds.y)
-      "bottomright" -> Tmp.v1.set(bounds.x + bounds.width, bounds.y)
-      "top" -> Tmp.v1.set(cx, bounds.y + bounds.height)
-      "bottom" -> Tmp.v1.set(cx, bounds.y)
-      "left" -> Tmp.v1.set(bounds.x, cy)
-      "right" -> Tmp.v1.set(bounds.x + bounds.width, cy)
-      else -> Tmp.v1.set(cx, cy)
-    }
+  /** 元素边界内 [anchor]（[Align] 位标志）指定的舞台坐标点（[Rect] 是左下角原点）。 */
+  private fun anchorPoint(bounds: Rect, anchor: Int): Vec2{
+    val x =
+      when{
+        Align.isLeft(anchor) -> bounds.x
+        Align.isRight(anchor) -> bounds.x + bounds.width
+        else -> bounds.x + bounds.width / 2f
+      }
+    val y =
+      when{
+        Align.isTop(anchor) -> bounds.y + bounds.height
+        Align.isBottom(anchor) -> bounds.y
+        else -> bounds.y + bounds.height / 2f
+      }
+    return Tmp.v1.set(x, y)
   }
 
   /** 元素自己和所有祖先都可见才画。 */

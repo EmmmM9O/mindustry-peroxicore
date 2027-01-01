@@ -12,6 +12,7 @@ import mindustry.game.*
 import peroxicore.annotations.*
 import peroxicore.ui.*
 import peroxicore.mod.*
+import peroxicore.gen.*
 import peroxicore.input.*
 import peroxicore.scene.*
 import peroxicore.util.*
@@ -21,6 +22,8 @@ import peroxicore.util.handler.*
   name = "peroxicore",
   displayName = "PeroxiCore",
 )
+@PeroxiCoreConfig
+@TexConfig(className = "PTex")
 @ImportPeroxiCore
 class PeroxiCore : POMod() {
   companion object : POModCompanion() {
@@ -79,6 +82,7 @@ class PeroxiCore : POMod() {
     Events.on(EventType.ClientLoadEvent::class.java) {
       addSettings()
       if (Vars.headless) return@on
+      PTex.load()
       // 全局接管 Core.scene；之后所有 mod 的 UI 都挂在同一个 POCScene 上（幂等）。
       POCScene.install()
       debugTools = DebugTools()

@@ -140,6 +140,10 @@ class CialloEnvironment(
 
   init {
     operations.addAll(CialloBuiltins.components)
+    // `@Align.topLeft` and friends, usable wherever a host expects an `arc.util.Align` flag.
+    symbol("Align", CialloAlign.value)
+    // `@Fx.placeBlock` and friends, usable wherever a host expects a `mindustry.entities.Effect`.
+    symbol("Fx", CialloFx)
   }
 
   fun symbol(path: String, value: CialloValue) {

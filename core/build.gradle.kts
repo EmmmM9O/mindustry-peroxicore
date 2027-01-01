@@ -17,6 +17,8 @@ dependencies {
   // markdown 的 Node 类型出现在 MarkdownProvider 的公开签名里，但 UK 只把它声明为
   // implementation，所以下游模块（例如 :core 的 PCodeBlockProvider）需要自己带上它。
   api("org.commonmark:commonmark:0.27.1")
+  // TableProvider 的公开签名里出现 gfm-tables 的 TableCell/TableBlock 等类型（与 commonmark 同理）。
+  api("org.commonmark:commonmark-ext-gfm-tables:0.27.1")
   api("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
   compileOnlyApi("com.github.EB-wilson.UniverseKit:platform:1.4")
   compileOnlyApi("com.github.EB-wilson.UniverseKit:expects:1.4")
@@ -141,4 +143,8 @@ tasks.withType<Jar>().configureEach {
       attributes["Main-Class"] = "peroxicore.Main"
     }
   }
+}
+
+tasks.named<ProcessResources>("processResources") {
+  from(layout.projectDirectory.dir("docs")) { into("docs") }
 }

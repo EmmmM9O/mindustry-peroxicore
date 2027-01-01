@@ -14,6 +14,7 @@ import arc.scene.ui.layout.*
 import arc.util.*
 import mindustry.*
 import mindustry.content.*
+import mindustry.entities.*
 import mindustry.entities.units.*
 import mindustry.game.*
 import mindustry.gen.*
@@ -338,6 +339,36 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
     }
   }
 
+  /**
+   * 在这个格子的中心播放一次任意 [Effect]（例如 `@Fx.placeBlock` / `@Fx.spawn`）。
+   *
+   * 坐标与 `build` / `label` 的 `at(x, y)` 一致，取格子的中心点；[rotation] 与 [color] 透传给
+   * `Effect.at(...)`，默认不旋转、白色。示例：`at(4, 5) playEffect @Fx.placeBlock`。
+   */
+  @ToAction
+  fun Point.playEffect(effect: Effect) {
+    if (jump) return
+    effect.at(
+      x * Vars.tilesize + Vars.tilesize / 2f,
+      y * Vars.tilesize + Vars.tilesize / 2f,
+    )
+  }
+
+  @ToAction(defaults = ["", "0f", "arc.graphics.Color.white"])
+  fun Point.playEffect(
+    effect: Effect,
+    rotation: Float = 0f,
+    color: Color = Color.white,
+  ) {
+    if (jump) return
+    effect.at(
+      x * Vars.tilesize + Vars.tilesize / 2f,
+      y * Vars.tilesize + Vars.tilesize / 2f,
+      rotation,
+      color,
+    )
+  }
+
   fun building(value: Boolean) {
     isBuilding = value
   }
@@ -631,13 +662,13 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * [label] 非空时在元素旁同时显示说明框和引导线（与 [POCScene.highlight] 的标签一致）。
    */
-  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "null", "\"auto\"", "true"])
+  @ToAction(defaults = ["mindustry.graphics.Pal.accent", "0.12f", "0.9f", "null", "arc.util.Align.center", "true"])
   fun Element.highlight(
     color: Color = Pal.accent,
     hold: Float = 0.12f,
     fade: Float = 0.9f,
     label: String? = null,
-    labelSide: String = "auto",
+    labelSide: Int = Align.center,
     showBox: Boolean = true,
   ): Promise<Self, Element> {
     val promise = Promise<Self, Element>()
@@ -669,15 +700,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
   /**
    * 在元素旁显示一条带引导线的说明标签（不描元素框），播完淡出后 resolve。
    *
-   * 例：`ui("next") label "下一步"`；[side] 取 `auto` / `top` / `bottom` / `left` / `right`。
+   * 例：`ui("next") label "下一步"`；[side] 取 `Align.top` / `Align.bottom` / `Align.left` /
+   * `Align.right`，默认 [Align.center] 自动挑边。
    */
-  @ToAction(defaults = ["", "mindustry.graphics.Pal.accent", "0.12f", "0.9f", "\"auto\""])
+  @ToAction(defaults = ["", "mindustry.graphics.Pal.accent", "0.12f", "0.9f", "arc.util.Align.center"])
   fun Element.label(
     text: String,
     color: Color = Pal.accent,
     hold: Float = 0.12f,
     fade: Float = 0.9f,
-    side: String = "auto",
+    side: Int = Align.center,
   ): Promise<Self, Element> {
     val promise = Promise<Self, Element>()
     if (jump) {
@@ -701,16 +733,16 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
    *
    * 与 [Element.highlight] 的提醒语义一致（[hold] 保持、[fade] 淡出、`jump` 时直接 resolve），
    * 但画的是点击贴图而不是描框；贴图跟随元素当前边界，[anchor] 指定落在元素内的方位
-   * （`center` / `top` / `bottom` / `left` / `right` / `topLeft` ...），[size] 是 UI 大小。
+   * （[Align] 位标志，如 `Align.center` / `Align.topLeft` ...），[size] 是 UI 大小。
    *
    * 例：`ui("next").clickIndicator()`；`config child 5 clickIndicator()`。
    */
-  @ToAction(defaults = ["0.12f", "0.9f", "48f", "\"center\"", "mindustry.graphics.Pal.accent"])
+  @ToAction(defaults = ["0.12f", "0.9f", "48f", "arc.util.Align.center", "mindustry.graphics.Pal.accent"])
   fun Element.clickIndicator(
     hold: Float = 0.12f,
     fade: Float = 0.9f,
     size: Float = 48f,
-    anchor: String = "center",
+    anchor: Int = Align.center,
     color: Color = Pal.accent,
   ): Promise<Self, Element> {
     val promise = Promise<Self, Element>()

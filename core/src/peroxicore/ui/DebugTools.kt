@@ -23,8 +23,9 @@ class DebugTools : FloatingTable() {
   val codeButton: ImageButton
   val codeSettingsButton: ImageButton
   val keyboardButton: ImageButton
-  val highlightButton: ImageButton
+//  val highlightButton: ImageButton
   val logButton: ImageButton
+  val docsButton: ImageButton
   val contentTable: Table
   lateinit var buttonsBar: Table
   val defSize = 48f
@@ -40,6 +41,9 @@ class DebugTools : FloatingTable() {
 
   /** 游戏内日志查看器；首次打开时才创建。 */
   private val logDialog: PMobileDialog by lazy { buildLogDialog() }
+
+  /** 游戏内文档阅读器；首次打开时才创建。 */
+  private val docReaderDialog: DocReaderDialog by lazy { buildDocReaderDialog() }
 
   /** 给 [codeArea] 输入符号的小键盘；移动端没有物理键位时用。 */
   private val keyboardTable: KeyboardTable by lazy { KeyboardTable() }
@@ -92,7 +96,13 @@ class DebugTools : FloatingTable() {
       if (logButton.isChecked) logDialog.show() else logDialog.hide()
     }
 
+    docsButton = ImageButton(Icon.bookSmall, Styles.clearTogglei)
+    docsButton.changed {
+      if (docsButton.isChecked) docReaderDialog.show() else docReaderDialog.hide()
+    }
+
     // 高亮自测：点一下就把按钮行高亮一次，用来在游戏里看闪烁 + 淡出的效果。
+    /*
     highlightButton = ImageButton(Icon.starSmall, Styles.cleari)
     highlightButton.clicked {
       val scene = Core.scene as? POCScene
@@ -109,7 +119,7 @@ class DebugTools : FloatingTable() {
           target.x, target.y, target.width, target.height, stage, screen
         )
       }
-    }
+    }*/
 
     contentTable = Table(Styles.black6).apply {}
     contentTable.visible = visibleC
@@ -123,8 +133,9 @@ class DebugTools : FloatingTable() {
             buttons.add(codeButton).size(defSize)
             buttons.add(codeSettingsButton).size(defSize)
             buttons.add(keyboardButton).size(defSize)
-            buttons.add(highlightButton).size(defSize)
+//            buttons.add(highlightButton).size(defSize)
             buttons.add(logButton).size(defSize)
+            buttons.add(docsButton).size(defSize)
           }
           .height(defSize)
           .center()
@@ -365,6 +376,13 @@ class DebugTools : FloatingTable() {
         closeOnBackKey = true
       }
   }
+
+  /** Opens the in-game markdown documentation reader over the mod's `docs/` folder. */
+  private fun buildDocReaderDialog(): DocReaderDialog =
+    DocReaderDialog().apply {
+      shown { docsButton.setChecked(true) }
+      hidden { docsButton.setChecked(false) }
+    }
 
   /** Options for [codeArea]: toggle each editing assist without restarting the game. */
   private fun buildCodeSettingsDialog(): PMobileDialog =    PMobileDialog("Code Area 设置")

@@ -68,7 +68,9 @@ subprojects {
     }
   }
 
+  val moduleDir = projectDir.absolutePath
   ksp {
+    arg("pxc_project_dir", moduleDir)
     arg("mod_version", modVersion)
     arg("mod_subtitle", "Radical")
     arg("mod_author", "Stellarcus")
