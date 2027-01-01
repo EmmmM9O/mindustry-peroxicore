@@ -12,6 +12,7 @@ import arc.util.pooling.*
 import mindustry.graphics.*
 import mindustry.ui.*
 import peroxicore.*
+import peroxicore.gen.*
 
 /**
  * [Element] 范围的查询与绘制。
@@ -324,38 +325,6 @@ class ElementHighlight(
  * 图片本身缺失时不抛异常，只是不画。
  */
 object ClickIndicatorSprite{
-
-  /** 贴图文件名（不含目录与后缀；Mindustry 打包 mod 贴图时只用文件名，不带目录）。 */
-  const val NAME = "click"
-
-  /** 候选 atlas 区域名：带 mod 前缀的优先，其次是原始名。 */
-  private val candidates = listOf("${PeroxiCore.MOD_NAME}-$NAME")
-
-  /** 缓存解析结果，惰性初始化；贴图缺失时记一次 null，避免每帧重复查表。 */
-  private var resolved = false
-  private var regionCache: TextureRegion? = null
-
-  /** 解析到的贴图区域，缺失时返回 null。 */
-  @JvmStatic
-  fun region(): TextureRegion?{
-    if(!resolved){
-      val atlas = Core.atlas ?: return null
-      resolved = true
-      regionCache =
-        candidates.firstNotNullOfOrNull { name ->
-          if(atlas.has(name)) atlas.find(name)?.takeIf { it.found() } else null
-        }
-    }
-    return regionCache
-  }
-
-  /** 贴图不可用时清掉缓存；例如 atlas 重载后。 */
-  @JvmStatic
-  fun reset(){
-    resolved = false
-    regionCache = null
-  }
-
   /**
    * 在当前批次投影下画一个中心在 ([cx], [cy]) 的点击指示图。
    *
@@ -372,10 +341,9 @@ object ClickIndicatorSprite{
     alpha: Float = 1f,
     color: Color = Color.white,
   ){
-    val region = region() ?: return
     if(size <= 0f || alpha <= 0f) return
     Draw.color(Tmp.c1.set(color).a(color.a * alpha))
-    Draw.rect(region, cx, cy, size, size)
+    PTex.click.draw(cx, cy, size, size)
     Draw.color()
   }
 }

@@ -10,6 +10,7 @@ import peroxicore.generator.*
 data class PeroxiCoreConfigMeta(
   val packageName: String,
   val remote: RemoteConfigMeta,
+  var tex: TexConfigMeta? = null,
 ) {
   data class RemoteConfigMeta(
     val callName: String,
@@ -26,12 +27,31 @@ data class PeroxiCoreConfigMeta(
     }
   }
 
+  data class TexConfigMeta(
+    val className: String,
+    val packageName: String,
+    val dir: String,
+    val prefix: String,
+  ) {
+    companion object {
+      fun parse(anno: PXCAnnotatin) =
+        anno.run {
+          TexConfigMeta(
+            className = string("className", "Tex"),
+            packageName = string("packageName", ""),
+            dir = string("dir", "assets/sprites/ui"),
+            prefix = string("prefix", "{}-"),
+          )
+        }
+    }
+  }
+
   companion object {
     fun parse(anno: PXCAnnotatin) =
       anno.run {
         PeroxiCoreConfigMeta(
           string("packageName", "peroxicore.gen"),
-          valueParse("remote", RemoteConfigMeta::parse)
+          valueParse("remote", RemoteConfigMeta::parse),
         )
       }
   }
@@ -44,7 +64,17 @@ class CoreProcessor(
 ) : BaseProcessor(codeGenerator, logger, options) {
   lateinit var config: PeroxiCoreConfigMeta
   var configSource: KSFile? = null
-  val generators = mutableListOf<BaseGenerator>()
+  val generators = mutableListOf<BaseGenerator>(TexGenerator())
+
+  /** Name of this module's `@ModConfig`; used by the Tex generator's `{}` prefix. */
+  fun modName(resolver: Resolver): String? =
+    resolver
+      .getSymbolsWithAnnotation(ModConfig::class.qualifiedName!!)
+      .firstOrNull()
+      ?.annotationName(ModConfig::class.qualifiedName!!)
+      ?.toPXC()
+      ?.string("name", "")
+      ?.ifEmpty { null }
 
   override fun process(resolver: Resolver): List<KSAnnotated> {
     if (!::config.isInitialized) {
@@ -72,6 +102,9 @@ class CoreProcessor(
         }
       configSource = pair.first?.containingFile
       config = pair.toPXC().let(PeroxiCoreConfigMeta::parse)
+      pair.first?.annotationName(TexConfig::class.qualifiedName!!)?.let {
+        config.tex = it.toPXC().let(PeroxiCoreConfigMeta.TexConfigMeta::parse)
+      }
       if (logConfigs) {
         info("@PeroxiCore with config\n$config")
       }
