@@ -53,15 +53,6 @@ class PeroxiCoreLwjgl : Mod() {
       Configuration.DEBUG_FUNCTIONS.set(true)
       Configuration.DEBUG_STREAM.set("peroxicore.PODebugStream")
 
-      if (OS.isWindows && OS.is64Bit && !OS.isARM) {
-        Configuration.BUNDLED_LIBRARY_PATH_MAPPER.set(
-          Function<String, String> { path ->
-            if (path.startsWith("org/lwjgl/")) "windows/x64/peroxicore/$path"
-            else "windows/x64/$path"
-          }
-        )
-      }
-
       Library.initialize()
       PLibrary.initialize()
 
