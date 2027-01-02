@@ -77,7 +77,6 @@ object PonderRegistry {
           Weathers.rain.create()
           at(8, 5).build(Blocks.electrolyzer, config = Blocks.electrolyzer.nextConfig())
           label("电解机", 4f).at(9, 5)
-          UnitTypes.flare.spawn(Team.get(2), 6 * 4f, 5 * 8f)
         }
         frame(200f) {
           at(4, 3).focus(5)

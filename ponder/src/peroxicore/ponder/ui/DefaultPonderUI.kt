@@ -147,19 +147,22 @@ class DefaultPonderUI : PonderUI{
       if (tab.cells.firstOpt()?.get() === last) return@update
       val content = frag.menuHoverBlock ?: Vars.control.input.block ?: return@update
       if (!PonderRegistry.has(content)) return@update
-      tab.find<Element>("blockinfo")?.let {
-        val header = it.parent as Table
-        header.removeChild(it)
-        header
-          .button("W", Styles.flatBordert) {
-            PonderRegistry.show(content)
-          }
-          .size(8 * 5f)
-          .padTop(-5f)
-          .padRight(5f)
-          .right()
-        header.add(it).size(8 * 5f).padTop(-5f).padLeft(5f).padRight(-5f).right()
-      }
+      val info = tab.find<Element>("blockinfo") ?: return@update
+      val header = info.parent as Table
+      if (header.find<Element>("ponderW") != null) return@update
+      // 完全保留 "?" 自身的 cell，只在它之后追加一个零宽 cell 放 W：
+      // size(40) + padLeft(-80) 对列宽的贡献为负，会被 max(0, ...) clamp 成 0，
+      // 所以 header / topTable / PlacementFragment 的尺寸与没有 W 时完全一致；
+      // 负 padLeft 又让 W 绘制到 "?" 左侧 5px 处，视觉位置同原来“先删再插”的写法。
+      header
+        .button("W", Styles.flatBordert) {
+          PonderRegistry.show(content)
+        }
+        .size(8 * 5f)
+        .padTop(-5f)
+        .padLeft(-(8 * 5f) * 2f)
+        .left()
+        .name("ponderW")
     }
   }
 }
