@@ -80,7 +80,10 @@ class IncrementalTileMerger(
     var top = (dirty.minY - dirtyMargin).coerceAtLeast(0)
     var right = (dirty.maxX + 1 + dirtyMargin).coerceAtMost(width)
     var bottom = (dirty.maxY + 1 + dirtyMargin).coerceAtMost(height)
-    if (area(left, top, right, bottom) > maxArea) return false
+    if (area(left, top, right, bottom) > maxArea) {
+      state.ownerValid = false
+      return false
+    }
 
     val owner = state.owner ?: return false
     val out = state.output
@@ -113,10 +116,16 @@ class IncrementalTileMerger(
               bottom = rect.bottom
               expanded = true
             }
-            if (area(left, top, right, bottom) > maxArea) return false
+            if (area(left, top, right, bottom) > maxArea) {
+              state.ownerValid = false
+              return false
+            }
+            if (removed >= maxRemovedRectangles) {
+              state.ownerValid = false
+              return false
+            }
             removeRect(chunk, state, owner, rectIndex)
             removed++
-            if (removed > maxRemovedRectangles) return false
           }
           x++
         }

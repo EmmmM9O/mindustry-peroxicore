@@ -72,15 +72,18 @@ object StackTraceSourceLocator : SourceLocator {
   }
 
   private fun isLoggerFrame(className: String): Boolean =
-    className == "peroxicore.util.Logger" ||
-      className == "peroxicore.util.DefaultLogger" ||
-      className == "peroxicore.util.LogKt" ||
-      className == "peroxicore.util.SourceLocationKt" ||
+    isClassOrNested(className, "peroxicore.util.Logger") ||
+      isClassOrNested(className, "peroxicore.util.DefaultLogger") ||
+      isClassOrNested(className, "peroxicore.util.LogKt") ||
+      isClassOrNested(className, "peroxicore.util.SourceLocationKt") ||
+      isClassOrNested(className, "peroxicore.util.StackTraceSourceLocator") ||
+      isClassOrNested(className, "peroxicore.util.NoopSourceLocator") ||
+      isClassOrNested(className, "peroxicore.util.TraceKt") ||
       className.startsWith("peroxicore.util.SourceLocator") ||
-      className == "peroxicore.util.StackTraceSourceLocator" ||
-      className == "peroxicore.util.NoopSourceLocator" ||
-      className == "peroxicore.util.TraceKt" ||
       className == "java.lang.Thread"
+
+  private fun isClassOrNested(className: String, base: String): Boolean =
+    className == base || className.startsWith("$base\$")
 }
 
 object NoopSourceLocator : SourceLocator {

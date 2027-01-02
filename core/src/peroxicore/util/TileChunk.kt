@@ -93,6 +93,7 @@ class TileChunk(
 
   /** 用 [value] 填充整个区块。 */
   fun fill(value: Short) {
+    if (data.all { it == value }) return
     data.fill(value)
     revision++
     val state = mergeState

@@ -17,6 +17,7 @@ internal fun scanlineMergeRegion(
   owner: IntArray?,
   scratch: ScanlineScratch,
 ) {
+  if (left >= right || top >= bottom) return
   val width = chunk.widthInt
   val data = chunk.data
   var prevX = scratch.prevX

@@ -24,10 +24,8 @@ class ContentAttachedProperty<T : Content, V>(private val defaultValue: T.() -> 
   ReadWriteProperty<T, V> {
   private val values = Seq<V?>()
 
-  override fun getValue(thisRef: T, property: KProperty<*>): V {
-    values.ensureCapacity(Vars.content.contentMap[thisRef.contentType.ordinal].size)
-    return values.getOrPut(thisRef.id.toInt()) { thisRef.defaultValue() }!!
-  }
+  override fun getValue(thisRef: T, property: KProperty<*>): V =
+    values.getOrPut(thisRef.id.toInt()) { thisRef.defaultValue() }!!
 
   override fun setValue(thisRef: T, property: KProperty<*>, value: V) {
     values.set(thisRef.id.toInt(), value)

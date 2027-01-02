@@ -32,14 +32,15 @@ class MergedTileBuffer internal constructor() : AbstractList<MergedTile>() {
     if (count == storage.size) grow()
     val tile = TileData(data)
     val existing = storage[count]
-    if (existing == null) {
-      storage[count] = MergedTile(tile, x, y, width, height)
-    } else {
-      existing.set(tile, x, y, width, height)
-    }
+    val merged =
+      if (existing == null) {
+        MergedTile(tile, x, y, width, height).also { storage[count] = it }
+      } else {
+        existing.also { it.set(tile, x, y, width, height) }
+      }
     val index = count
     count = index + 1
-    changeLog?.addAdded(storage[index]!!)
+    changeLog?.addAdded(merged)
     return index
   }
 

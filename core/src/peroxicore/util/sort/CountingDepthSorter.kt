@@ -148,9 +148,12 @@ class CountingDepthSorter<T : DepthItem>(initialCapacity: Int = 256) : DepthSort
 
     // 去重
     var unique = 0
-    for (i in 0 until uniqueKeys.size) {
-      if (unique == 0 || uniqueKeys.get(unique - 1) != uniqueKeys.get(i)) {
-        uniqueKeys.set(unique++, uniqueKeys.get(i))
+    var last = 0
+    for (i in 0 until count) {
+      val key = uniqueKeys.get(i)
+      if (unique == 0 || key != last) {
+        uniqueKeys.set(unique++, key)
+        last = key
       }
     }
     uniqueKeys.size = unique

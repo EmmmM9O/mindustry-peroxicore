@@ -56,9 +56,16 @@ object DepthSorters {
   @Suppress("UNCHECKED_CAST")
   fun <T : DepthItem> sort(items: Seq<T>): Seq<T> {
     if (items.size <= 1) return items
-    val sorter = shared as CountingDepthSorter<T>
-    return sorter.sort(items)
+    check(!sorting) { "DepthSorters.sort is not reentrant" }
+    sorting = true
+    try {
+      val sorter = shared as CountingDepthSorter<T>
+      return sorter.sort(items)
+    } finally {
+      sorting = false
+    }
   }
 
   private val shared = CountingDepthSorter<DepthItem>(1024)
+  private var sorting = false
 }

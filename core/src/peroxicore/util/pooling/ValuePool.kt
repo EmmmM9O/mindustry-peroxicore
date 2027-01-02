@@ -16,7 +16,7 @@ import arc.util.pooling.*
  * screen.use { fb -> fb.begin(); ...; fb.end() }
  * ```
  *
- * 特征值取值 [0, [maxFeature]]，共 32 个桶。
+ * 特征值取值 [0, [maxFeature]]，共 [maxFeature] + 1 个桶。
  *
  * 几个和 [Pool] 不同、需要留意的点：
  * - 调用方**不需要**、也不应该自己 [free]：对象由 [PoolHook.use] 负责归还。
@@ -46,7 +46,7 @@ import arc.util.pooling.*
  * @param idleTicks 空闲超过这么多轮后释放对象；<= 0 表示不自动释放
  */
 class ValuePool<T : Any>(
-  /** 最大特征值（含），取值 0..32。 */
+  /** 最大特征值（含），取值 0..[MAX_FEATURE]。 */
   val maxFeature: Int = MAX_FEATURE,
   private val factory: (Int) -> T,
   private val initialCapacity: Int = 4,
@@ -115,13 +115,8 @@ class ValuePool<T : Any>(
     checkFeature(feature)
     val bucket = buckets[feature]
     if (bucket != null && bucket.size > 0) {
-      val index = bucket.size - 1
-      val obj = bucket.pop()
-      // 对应的空闲时间不需要维护：下次归还时会在同一位置写入新的轮次
-      idleSince[feature]?.set(index, 0)
-      return obj
+      return bucket.pop()
     }
-    // 不能使用 arc.func.Intf：它方法名也叫 get，会和本类的泛型 get 冲突
     return factory(feature)
   }
 
@@ -197,24 +192,31 @@ class ValuePool<T : Any>(
     return count
   }
 
-  /** 释放 [feature] 桶中空闲轮数 > [idleTicks] 的对象；对象按归还顺序排列，可以提前结束。 */
+  /**
+   * 释放 [feature] 桶中空闲轮数 > [idleTicks] 的对象。
+   *
+   * 全量扫描而不是遇到新鲜对象就提前结束：移除只能就地压缩，不假设桶内顺序。
+   */
   private fun sweep(feature: Int): Int {
     val bucket = buckets[feature] ?: return 0
     val stamps = idleSince[feature] ?: return 0
 
     var count = 0
-    var i = 0
-    while (i < bucket.size) {
-      if (tick - stamps[i] <= idleTicks) break
-      dispose(bucket.get(i) as T)
-      count++
-
-      // 摘掉这个元素，用末尾元素补位；空闲时间同步补位
-      val last = bucket.size - 1
-      bucket.set(i, bucket.peek())
-      bucket.pop()
-      stamps[i] = stamps[last]
+    var write = 0
+    for (i in 0 until bucket.size) {
+      val obj = bucket.get(i) as T
+      if (tick - stamps[i] > idleTicks) {
+        dispose(obj)
+        count++
+      } else {
+        if (write != i) {
+          bucket.set(write, obj)
+          stamps[write] = stamps[i]
+        }
+        write++
+      }
     }
+    while (bucket.size > write) bucket.pop()
 
     if (bucket.size == 0) {
       buckets[feature] = null

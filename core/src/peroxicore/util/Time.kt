@@ -28,7 +28,7 @@ fun LocalDateTime.poFormat(formatter: TimeDataFormatter) =
     TimeFormatData(
       yyyy = year,
       yy = year % 100,
-      MM = month.ordinal,
+      MM = month.ordinal + 1,
       dd = day,
       HH = hour,
       mm = minute,

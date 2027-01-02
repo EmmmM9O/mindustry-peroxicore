@@ -9,5 +9,6 @@ tailrec fun throwableMsg(throwable: Throwable?, msg: String = ""): String =
   if (throwable == null || throwable.cause == throwable) {
     msg
   } else {
-    throwableMsg(throwable.cause, "$msg, Caused by: '${throwable.message}'\n")
+    val next = if (msg.isEmpty()) "'${throwable.message}'" else "$msg\nCaused by: '${throwable.message}'"
+    throwableMsg(throwable.cause, next)
   }

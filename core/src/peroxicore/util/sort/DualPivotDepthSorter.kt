@@ -10,8 +10,8 @@ import arc.struct.*
  * - [DepthItem.sortKey] 的取值跨度极大（计数排序的桶会很稀疏）；
  * - 需要按 z 之外的条件排序（例如 z 相同时按材质 id 排）。
  *
- * 内部排序直接复用 [Seq.sort]（Arc 的 TimSort，稳定），临时缓冲由 Arc 自己的单例持有，
- * 因此反复调用时同样不会分配。
+ * 内部排序委托给 [Seq.sort]（Arc 的 TimSort，稳定），临时缓冲由 Arc 自己的单例持有，
+ * 因此反复调用时同样不会分配。类名沿用历史命名，实际算法不是双轴快排。
  *
  * @param comparator 自定义比较器；默认按 [DepthItem.sortKey] 升序
  */

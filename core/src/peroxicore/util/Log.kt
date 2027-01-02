@@ -104,7 +104,8 @@ class LogEventDsl : LogEventBuilder() {
   }
 
   fun skip(kClass: KClass<*>) {
-    this.skipFunc = { it == kClass.qualifiedName }
+    val qualifiedName = kClass.qualifiedName
+    this.skipFunc = { it == qualifiedName || (qualifiedName != null && it.startsWith("${qualifiedName}\$")) }
   }
 
   fun throttle(key: Any? = null) {
@@ -142,6 +143,10 @@ abstract class Logger {
 
   private val throttleStates = ConcurrentHashMap<Any, Long>()
 
+  private companion object {
+    const val MAX_THROTTLE_ENTRIES = 4096
+  }
+
   fun isEnabled(level: LogLevel): Boolean = level.severity >= config.minimumLevel.severity
 
   fun loggingEnabled(level: LogLevel, mark: LogMark? = null): Boolean = isEnabled(level)
@@ -162,15 +167,32 @@ abstract class Logger {
     if (periodMillis <= 0L) return true
     val periodNanos = periodMillis * 1_000_000L
     val now = System.nanoTime()
+    var allowed = false
     while (true) {
       val last = throttleStates[key]
-      if (last != null && now - last < periodNanos) return false
+      if (last != null && now - last < periodNanos) break
       if (last == null) {
-        if (throttleStates.putIfAbsent(key, now) == null) return true
+        if (throttleStates.putIfAbsent(key, now) == null) {
+          allowed = true
+          break
+        }
       } else if (throttleStates.replace(key, last, now)) {
-        return true
+        allowed = true
+        break
       }
     }
+    if (allowed) trimThrottleStates(now, periodNanos)
+    return allowed
+  }
+
+  /** Keeps the throttle table bounded when callers pass many distinct custom keys. */
+  private fun trimThrottleStates(now: Long, periodNanos: Long) {
+    if (throttleStates.size <= MAX_THROTTLE_ENTRIES) return
+    val iterator = throttleStates.entries.iterator()
+    while (iterator.hasNext()) {
+      if (now - iterator.next().value >= periodNanos) iterator.remove()
+    }
+    if (throttleStates.size > MAX_THROTTLE_ENTRIES) throttleStates.clear()
   }
 
   @PublishedApi
@@ -187,7 +209,7 @@ abstract class Logger {
     val loggerConfig = config
     val displayLocation = printLocation || loggerConfig.printLocation
     val location =
-      if (displayLocation || throttled) loggerConfig.sourceLocator.locate()
+      if (displayLocation || (throttled && throttleKey == null)) loggerConfig.sourceLocator.locate()
       else SourceLocation.UNKNOWN
     if (throttled && !shouldLog(throttleKey ?: location)) return
     val text =
@@ -196,11 +218,38 @@ abstract class Logger {
       } catch (error: Throwable) {
         loggerConfig.errorFormatter.format(error)
       }
+    deliver(loggerConfig, level, mark, cause, data, location, displayLocation, text)
+  }
+
+  @PublishedApi
+  internal fun emitEvent(builder: LogEventBuilder) {
+    if (!isEnabled(builder.level)) return
+    val loggerConfig = config
+    val displayLocation = builder.printLocation || loggerConfig.printLocation
+    val needLocation = displayLocation || (builder.throttled && builder.throttleKey == null)
+    val location =
+      if (needLocation) loggerConfig.sourceLocator.locate(builder.skip, builder.skipFunc)
+      else SourceLocation.UNKNOWN
+    if (builder.throttled && !shouldLog(builder.throttleKey ?: location)) return
+    deliver(loggerConfig, builder.level, builder.mark, builder.cause, builder.data, location, displayLocation, builder.message ?: "")
+  }
+
+  @PublishedApi
+  internal fun deliver(
+    loggerConfig: LoggerConfig,
+    level: LogLevel,
+    mark: LogMark?,
+    cause: Throwable?,
+    data: Any?,
+    location: SourceLocation,
+    displayLocation: Boolean,
+    message: String,
+  ) {
     val event =
       LogEvent(
         level = level,
         mark = mark,
-        message = text,
+        message = message,
         cause = cause,
         data = data,
         logger = this,
@@ -210,31 +259,8 @@ abstract class Logger {
     loggerConfig.appender(event, loggerConfig.formatter(event))
   }
 
-  @PublishedApi
-  internal fun emitEvent(builder: LogEventBuilder) {
-    if (!isEnabled(builder.level)) return
-    val loggerConfig = config
-    val displayLocation = builder.printLocation || loggerConfig.printLocation
-    val location =
-      if (displayLocation || builder.throttled) loggerConfig.sourceLocator.locate(builder.skip, builder.skipFunc)
-      else SourceLocation.UNKNOWN
-    if (builder.throttled && !shouldLog(builder.throttleKey ?: location)) return
-    val event =
-      LogEvent(
-        level = builder.level,
-        mark = builder.mark,
-        message = builder.message ?: "",
-        cause = builder.cause,
-        data = builder.data,
-        logger = this,
-        time = timeNow(),
-        location = if (displayLocation) location else SourceLocation.UNKNOWN,
-      )
-    loggerConfig.appender(event, loggerConfig.formatter(event))
-  }
-
   inline fun at(block: LogEventDsl.() -> Unit) {
-    emitEvent(LogEventDsl().apply(block).build())
+    at(LogLevel.TRACE, block)
   }
 
   inline fun at(level: LogLevel, block: LogEventDsl.() -> Unit) {
@@ -413,7 +439,7 @@ object DefaultNameResolver : NameResolver {
   override fun name(func: () -> Unit): String =
     when (func) {
       is KFunction<*> -> func.name
-      else -> func::class.simpleName.toString()
+      else -> func::class.simpleName ?: func.toString()
     }
 
   override fun name(clazz: KClass<*>): String = clazz.java.name.toCleanClassName()

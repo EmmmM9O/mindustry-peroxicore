@@ -57,66 +57,72 @@ open class TopologicalDependencySorter<T : Dependency>(protected val options: Op
    * @throws DependencyCycleException 存在环且策略为 [CyclePolicy.FAIL]
    */
   override fun sort(nodes: Iterable<T>): List<T> {
-    val entries = nodes.map { NodeEntry(it, nameOf(it)) }
+    val entries = nodes.toList()
     if (entries.isEmpty()) return emptyList()
+    val size = entries.size
 
-    val byName = LinkedHashMap<String, NodeEntry<T>>(entries.size)
-    for (entry in entries) {
-      require(entry.name !in byName) { "Duplicate dependency name '${entry.name}'" }
-      byName[entry.name] = entry
+    val indexByName = HashMap<String, Int>(size)
+    val names = Array(size) { nameOf(entries[it]) }
+    for (index in 0 until size) {
+      val name = names[index]
+      require(indexByName.put(name, index) == null) { "Duplicate dependency name '$name'" }
     }
 
-    val outgoing = HashMap<String, MutableList<NodeEntry<T>>>(entries.size)
-    val inDegree = HashMap<String, Int>(entries.size)
-    for (entry in entries) {
-      outgoing[entry.name] = mutableListOf()
-      inDegree[entry.name] = 0
-    }
-
-    for (entry in entries) {
-      for (preceding in precedingNamesOf(entry.node)) {
-        if (preceding !in byName) {
-          onMissingReference(entry.node, preceding)
+    val outgoing = Array(size) { mutableListOf<Int>() }
+    val inDegree = IntArray(size)
+    for (index in 0 until size) {
+      val node = entries[index]
+      for (preceding in precedingNamesOf(node)) {
+        val source = indexByName[preceding]
+        if (source == null) {
+          onMissingReference(node, preceding)
           continue
         }
-        outgoing.getValue(preceding).add(entry)
-        inDegree[entry.name] = inDegree.getValue(entry.name) + 1
+        if (!outgoing[source].contains(index)) {
+          outgoing[source].add(index)
+          inDegree[index]++
+        }
       }
-      for (following in followingNamesOf(entry.node)) {
-        val target = byName[following]
+      for (following in followingNamesOf(node)) {
+        val target = indexByName[following]
         if (target == null) {
-          onMissingReference(entry.node, following)
+          onMissingReference(node, following)
           continue
         }
-        outgoing.getValue(entry.name).add(target)
-        inDegree[following] = inDegree.getValue(following) + 1
+        if (!outgoing[index].contains(target)) {
+          outgoing[index].add(target)
+          inDegree[target]++
+        }
       }
     }
 
     val nodeComparator = comparator()
     val ready =
-      PriorityQueue<NodeEntry<T>>(
-        entries.size,
-        Comparator { a, b -> nodeComparator.compare(a.node, b.node) },
+      PriorityQueue<Int>(
+        size,
+        Comparator { a, b -> nodeComparator.compare(entries[a], entries[b]) },
       )
-    for (entry in entries) {
-      if (inDegree.getValue(entry.name) == 0) ready.add(entry)
+    for (index in 0 until size) {
+      if (inDegree[index] == 0) ready.add(index)
     }
 
-    val result = ArrayList<T>(entries.size)
+    val result = ArrayList<T>(size)
     while (ready.isNotEmpty()) {
-      val entry = ready.poll()
-      result.add(entry.node)
-      for (next in outgoing.getValue(entry.name)) {
-        val remaining = inDegree.getValue(next.name) - 1
-        inDegree[next.name] = remaining
+      val index = ready.poll()
+      result.add(entries[index])
+      for (next in outgoing[index]) {
+        val remaining = inDegree[next] - 1
+        inDegree[next] = remaining
         if (remaining == 0) ready.add(next)
       }
     }
 
-    if (result.size == entries.size) return result
+    if (result.size == size) return result
 
-    val unresolved = entries.filter { inDegree.getValue(it.name) > 0 }.map { it.node }
+    val unresolved = ArrayList<T>(size - result.size)
+    for (index in 0 until size) {
+      if (inDegree[index] > 0) unresolved.add(entries[index])
+    }
     return onCycle(unresolved, result)
   }
 

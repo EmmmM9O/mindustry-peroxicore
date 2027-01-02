@@ -291,7 +291,9 @@ object EventsHandler {
         }
       } else {
         // 表被整体换过（capture 或其它替换）：只在当前序列里摘掉拦截器，恢复交给那一层。
+        // 同时从原 wrapper 摘掉，避免 capture 合并/恢复后拦截器重新生效。
         current?.remove(interceptor, true)
+        wrapper.remove(interceptor, true)
       }
     }
   }

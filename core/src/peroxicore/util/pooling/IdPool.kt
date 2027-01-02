@@ -38,7 +38,7 @@ interface IdPoolId<D> {
  * 用 [IdPool.get] 反查载体。
  *
  * id 的分配规则：
- * - id 从 0 开始递增，0..[Int.MAX_VALUE] 范围内不会把正在使用中的值分配给别的对象；
+ * - id 从 0 开始递增，0..[Int.MAX_VALUE - 1] 范围内不会把正在使用中的值分配给别的对象；
  * - [free] 后 id 立即回到空闲列表，下一次 [put] 优先分配**最小**的空闲 id，便于调试时观察；
  * - 载体对象随 id 一起回收，同一个位置下次 [put] 时会复用同一个实例。
  *
@@ -117,14 +117,13 @@ class IdPool<T : IdPoolId<D>, D>(
     val valid = id >= 0 && id < objects.size && slotActive[id] && objects[id] === obj
     if (!valid) throw IllegalArgumentException("'" + obj + "' is not an active object of this pool")
 
-    // 先把 id 清成 -1，重复 free 会被上面的检查挡住
-    obj.id = -1
-    obj.reset()
-
-    // 载体保留在槽位里，下次 put 复用同一个实例；"活跃"由 slotActive 区分
+    // 载体保留在槽位里，下次 put 复用同一个实例；"活跃"由 slotActive 区分。
+    // 先更新池状态再 reset：即使 reset 抛异常，池自身也保持自洽。
     slotActive[id] = false
     pushFree(id)
     size--
+    obj.id = -1
+    obj.reset()
   }
 
   /** 按 id 取回正在使用中的载体；id 不存在或已释放时返回 null。 */

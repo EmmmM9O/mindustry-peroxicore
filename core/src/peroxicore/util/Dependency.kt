@@ -28,18 +28,21 @@ abstract class Dependency(
    *
    * 子类可以覆写它来提供动态依赖，而无需修改构造参数。
    */
-  open fun precedingNames(): Set<String> =
-    mutableSetOf<String>().apply {
-      addAll(after)
-      addAll(dependencies)
-    }
+  open fun precedingNames(): Set<String> {
+    if (after.isEmpty() && dependencies.isEmpty()) return emptySet()
+    val result = LinkedHashSet<String>(after.size + dependencies.size)
+    result.addAll(after)
+    result.addAll(dependencies)
+    return result
+  }
 
   /**
    * 返回所有必须排在本节点之后的 [before] 名字。
    *
    * 子类可以覆写它来提供动态约束，而无需修改构造参数。
    */
-  open fun followingNames(): Set<String> = before.toSet()
+  open fun followingNames(): Set<String> =
+    if (before.isEmpty()) emptySet() else LinkedHashSet(before.asList())
 
   override fun toString(): String = "$name($priority)"
 }

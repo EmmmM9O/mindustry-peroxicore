@@ -20,8 +20,10 @@ class InsertionDepthSorter<T : DepthItem> : DepthSorter<T> {
       val key = current.sortKey
       var j = i - 1
       // 只有严格大于才后移，保证相等键的原有顺序（稳定）
-      while (j >= 0 && items.get(j).sortKey > key) {
-        items.set(j + 1, items.get(j))
+      while (j >= 0) {
+        val previous = items.get(j)
+        if (previous.sortKey <= key) break
+        items.set(j + 1, previous)
         j--
       }
       items.set(j + 1, current)
