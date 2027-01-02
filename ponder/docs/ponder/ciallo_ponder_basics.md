@@ -69,6 +69,8 @@ region(2, 2, 5, 5) fillBlock @Blocks.duo
 | `at(x, y) label "文本"` | 在地图上显示世界标签 |
 | `at(x, y).clickIndicator()` | 播放点击指示动画 |
 | `at(x, y) playEffect @Fx.placeBlock` | 播放特效 |
+| `playSound @Sounds.uiButton` / `at(x, y) playSound @Sounds.uiButton` | 播放声音（全局 / 定位） |
+| `loopSound @Sounds.loopSmelter` / `stopSound @Sounds.loopSmelter` | 循环播放 / 停止声音 |
 | `full()` / `at(x, y).focus(range)` | 相机显示整张地图 / 聚焦某点周围 |
 | `ui("next")` | 查找 Ponder 对话框控件（`timeline` / `next` / `previous` / `restart` / `info` / `exit`） |
 | `config()` / `dialog()` | 当前建筑配置面板 / 最上层对话框 |

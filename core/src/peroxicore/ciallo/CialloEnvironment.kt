@@ -178,6 +178,8 @@ class CialloEnvironment(
     symbol("Align", CialloAlign.value)
     // `@Fx.placeBlock` and friends, usable wherever a host expects a `mindustry.entities.Effect`.
     symbol("Fx", CialloFx)
+    // `@Sounds.uiButton` and friends, usable wherever a host expects an `arc.audio.Sound`.
+    symbol("Sounds", CialloSounds)
   }
 
   fun symbol(path: String, value: CialloValue) {

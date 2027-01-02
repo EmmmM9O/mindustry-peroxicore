@@ -3,6 +3,7 @@
 package peroxicore.ponder.api.template
 
 import arc.*
+import arc.audio.*
 import arc.graphics.*
 import arc.input.*
 import arc.math.geom.Point2
@@ -19,6 +20,7 @@ import mindustry.entities.units.*
 import mindustry.game.*
 import mindustry.gen.*
 import mindustry.graphics.*
+import mindustry.type.*
 import mindustry.world.*
 import mindustry.world.blocks.*
 import mindustry.world.blocks.environment.*
@@ -561,6 +563,179 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
       rotation,
       color,
     )
+  }
+
+  @ApiDoc(
+    summary = "播放一个声音（非定位）。",
+    params = [
+      "sound: 要播放的声音",
+      "volume: 音量（0..1）",
+      "pitch: 音高倍率（1 为原始音高）",
+      "pan: 声像（-1 左 .. 1 右）",
+    ],
+    exampleKt = "playSound(Sounds.uiButton)",
+    exampleCiallo = "playSound @Sounds.uiButton",
+  )
+  @ToAction(defaults = ["", "1f", "1f", "0f"])
+  fun playSound(
+    sound: Sound,
+    volume: Float = 1f,
+    pitch: Float = 1f,
+    pan: Float = 0f,
+  ) {
+    sound.play(volume, pitch, pan)
+  }
+
+  @ApiDoc(
+    summary = "在这个 tile 的位置播放一个声音（带距离衰减与声像）。",
+    params = [
+      "sound: 要播放的声音",
+      "volume: 音量（0..1）",
+      "pitch: 音高倍率（1 为原始音高）",
+    ],
+    exampleKt = "at(5, 5).playSound(Sounds.uiButton)",
+    exampleCiallo = "at(5, 5) playSound @Sounds.uiButton",
+  )
+  @ToAction(defaults = ["", "1f", "1f"])
+  fun Point.playSound(
+    sound: Sound,
+    volume: Float = 1f,
+    pitch: Float = 1f,
+  ) {
+    sound.at(
+      x * Vars.tilesize + Vars.tilesize / 2f,
+      y * Vars.tilesize + Vars.tilesize / 2f,
+      pitch,
+      volume,
+    )
+  }
+
+  @ApiDoc(
+    summary = "循环播放一个声音，返回循环 id。",
+    params = [
+      "sound: 要循环播放的声音",
+      "volume: 音量（0..1）",
+      "pitch: 音高倍率（1 为原始音高）",
+      "pan: 声像（-1 左 .. 1 右）",
+    ],
+    returns = "循环 id，用于 stopSound",
+    exampleKt = "loopSound(Sounds.ambient)",
+    exampleCiallo = "loopSound @Sounds.loopSmelter",
+  )
+  @ToAction(defaults = ["", "1f", "1f", "0f"])
+  fun loopSound(
+    sound: Sound,
+    volume: Float = 1f,
+    pitch: Float = 1f,
+    pan: Float = 0f,
+  ): Int = sound.play(volume, pitch, pan, true)
+
+  @ApiDoc(
+    summary = "停止播放一个声音。",
+    params = [
+      "sound: 要停止的声音",
+    ],
+    exampleKt = "stopSound(Sounds.ambient)",
+    exampleCiallo = "stopSound @Sounds.loopSmelter",
+  )
+  fun stopSound(sound: Sound) {
+    sound.stop()
+  }
+
+  @ApiDoc(
+    summary = "在指定 tile 坐标生成一个单位。",
+    params = [
+      "type: 要生成的单位类型",
+      "x: tile 横坐标",
+      "y: tile 纵坐标",
+      "team: 所属队伍，默认当前队伍",
+      "rotation: 初始朝向（度）",
+    ],
+    returns = "生成的单位",
+    exampleKt = "spawnUnit(UnitTypes.flare, 5, 5)",
+    exampleCiallo = "spawnUnit(Units.flare, 5, 5)",
+  )
+  @ToAction(defaults = ["", "", "", "null", "0f"])
+  fun spawnUnit(
+    type: UnitType,
+    x: Int,
+    y: Int,
+    team: Team? = null,
+    rotation: Float = 0f,
+  ): mindustry.gen.Unit {
+    val unitTeam = team ?: this.team
+    val worldX = x * Vars.tilesize + Vars.tilesize / 2f
+    val worldY = y * Vars.tilesize + Vars.tilesize / 2f
+    return type.spawn(unitTeam, worldX, worldY, rotation)
+  }
+
+  @ApiDoc(
+    summary = "在这个 tile 上生成一个单位。",
+    params = [
+      "type: 要生成的单位类型",
+      "team: 所属队伍，默认当前队伍",
+      "rotation: 初始朝向（度）",
+    ],
+    returns = "生成的单位",
+    exampleKt = "at(5, 5).spawnUnit(UnitTypes.flare)",
+    exampleCiallo = "at(5, 5) spawnUnit @Units.flare",
+  )
+  @ToAction(defaults = ["", "null", "0f"])
+  fun Point.spawnUnit(
+    type: UnitType,
+    team: Team? = null,
+    rotation: Float = 0f,
+  ): mindustry.gen.Unit =
+    spawnUnit(
+      type,
+      x,
+      y,
+      team,
+      rotation,
+    )
+
+  @ApiDoc(
+    summary = "切换当前场景的天气：清除正在生效的天气并启用 weather。",
+    params = [
+      "weather: 要启用的天气类型",
+      "intensity: 天气强度（0..1）",
+      "duration: 持续时长（tick）",
+    ],
+    returns = "天气状态实体",
+    exampleKt = "setWeather(Weathers.rain)",
+    exampleCiallo = "setWeather @Weathers.rain",
+  )
+  @ToAction(defaults = ["", "1f", "600f"])
+  fun setWeather(
+    weather: Weather,
+    intensity: Float = 1f,
+    duration: Float = 600f,
+  ): WeatherState {
+    val states = Groups.weather.copy()
+    states.each { it.remove() }
+    return weather.create(intensity, duration)
+  }
+
+  @ApiDoc(
+    summary = "关闭当前场景里所有正在生效的天气。",
+    exampleKt = "clearWeather()",
+    exampleCiallo = "clearWeather()",
+  )
+  fun clearWeather() {
+    val states = Groups.weather.copy()
+    states.each { it.remove() }
+  }
+
+  @ApiDoc(
+    summary = "关闭当前场景里指定类型的天气。",
+    params = [
+      "weather: 要关闭的天气类型",
+    ],
+    exampleKt = "clearWeather(Weathers.rain)",
+    exampleCiallo = "clearWeather @Weathers.rain",
+  )
+  fun clearWeather(weather: Weather) {
+    weather.remove()
   }
 
   @ApiDoc(
