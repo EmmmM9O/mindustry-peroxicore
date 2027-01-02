@@ -20,15 +20,17 @@ private val arrTable: CialloMemberTable = memberTable {
   method("apply") { context, value, args ->
     requireArgs("apply", args, 1)
     val block = context.block(args[0], "apply")
-    context.scopeWith(
-      block,
-      mapOf("it" to value, "index" to CialloInt(-1), "acc" to value),
-      peroxicore.ciallo.ops.CialloValueScopeBacking(value),
-      body = {
-        context.interpreter.executeBlockInScope(block.block, context.interpreter.currentScope)
-        value
-      },
-    )
+    context.guarded("apply { ... }", value) {
+      context.scopeWith(
+        block,
+        mapOf("it" to value, "index" to CialloInt(-1), "acc" to value),
+        peroxicore.ciallo.ops.CialloValueScopeBacking(value),
+        body = {
+          context.interpreter.executeBlockInScope(block.block, context.interpreter.currentScope)
+          value
+        },
+      )
+    }
   }
 
   method("add") { _, value, args ->
@@ -140,16 +142,18 @@ private val objTable: CialloMemberTable = memberTable {
   method("apply") { context, value, args ->
     requireArgs("apply", args, 1)
     val block = context.block(args[0], "apply")
-    context.scopeWith(
-      block,
-      emptyMap(),
-      CialloObjScopeBacking(value as CialloObj),
-      body = {
-        // The block runs in the custom scope itself, not a fresh child of its closure.
-        context.interpreter.executeBlockInScope(block.block, context.interpreter.currentScope)
-        value
-      },
-    )
+    context.guarded("apply { ... }", value) {
+      context.scopeWith(
+        block,
+        emptyMap(),
+        CialloObjScopeBacking(value as CialloObj),
+        body = {
+          // The block runs in the custom scope itself, not a fresh child of its closure.
+          context.interpreter.executeBlockInScope(block.block, context.interpreter.currentScope)
+          value
+        },
+      )
+    }
   }
 
   method("get") { _, value, args ->

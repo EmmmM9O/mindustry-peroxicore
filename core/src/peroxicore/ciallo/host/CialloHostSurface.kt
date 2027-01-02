@@ -40,6 +40,15 @@ class CialloHostSurface @JvmOverloads constructor(
   val functionDocs: Map<String, String> = emptyMap(),
   /** Receiver type alias to member name to its documentation text. */
   val memberDocs: Map<String, Map<String, String>> = emptyMap(),
+  /**
+   * Free function name to every alias its thenable result resolves to.
+   *
+   * A `Promise<Self, Building?>` action (`build`, `highlight`, ...) resolves in `then { @it ... }`;
+   * completion uses this alias to offer the resolved value's members.
+   */
+  val functionResolvedReturns: Map<String, List<String>> = emptyMap(),
+  /** Receiver type alias to member name to every alias it resolves to when thenable. */
+  val memberResolvedReturns: Map<String, Map<String, List<String>>> = emptyMap(),
 ) {
   /** Rendered signatures for a host free function, e.g. `at(x, y)`. */
   fun functionSignatures(name: String): List<String> = render(functions[name].orEmpty())
@@ -59,6 +68,16 @@ class CialloHostSurface @JvmOverloads constructor(
     typeName: String,
     name: String,
   ): List<String> = memberReturns[typeName]?.get(name).orEmpty()
+
+  /** Every alias a free function's thenable result resolves to, or empty for non-thenables. */
+  fun functionResolvedAliases(name: String): List<String> =
+    functionResolvedReturns[name].orEmpty()
+
+  /** Every alias `typeName.name`'s thenable result resolves to. */
+  fun memberResolvedAliases(
+    typeName: String,
+    name: String,
+  ): List<String> = memberResolvedReturns[typeName]?.get(name).orEmpty()
 
   /** The [CialloHostParam]s of one overload, for tooltips. */
   fun functionParams(name: String): List<List<CialloHostParam>> = functions[name].orEmpty()
@@ -93,6 +112,11 @@ class CialloHostSurface @JvmOverloads constructor(
       memberDocs =
         (memberDocs.keys + other.memberDocs.keys).associateWith { typeName ->
           memberDocs[typeName].orEmpty() + other.memberDocs[typeName].orEmpty()
+        },
+      functionResolvedReturns = mergeAliasLists(functionResolvedReturns, other.functionResolvedReturns),
+      memberResolvedReturns =
+        (memberResolvedReturns.keys + other.memberResolvedReturns.keys).associateWith { typeName ->
+          mergeByName(memberResolvedReturns[typeName].orEmpty(), other.memberResolvedReturns[typeName].orEmpty())
         },
     )
 

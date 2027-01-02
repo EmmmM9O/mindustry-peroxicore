@@ -107,7 +107,10 @@ class CialloJavaAccess(private val environment: CialloEnvironment) : CialloJavaB
   override fun applyBlock(context: CialloCallContext, target: Any, block: CialloBlockValue): CialloValue? {
     requireJvmAccess(environment.sandbox, target, "apply block on " + target.javaClass.name)
     val scope = block.block.closure.child(CialloJavaScopeBacking(target, environment.sandbox, this))
-    context.interpreter.executeBlockInScope(block.block, scope)
+    context.guarded("apply { ... }", CialloJavaValue(target)) {
+      context.interpreter.executeBlockInScope(block.block, scope)
+      CialloJavaValue(target)
+    }
     return CialloJavaValue(target)
   }
 

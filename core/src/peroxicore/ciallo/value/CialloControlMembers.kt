@@ -11,15 +11,21 @@ private fun blockBindings(args: List<CialloValue>): Map<String, CialloValue> =
 
 private val blockTable: CialloMemberTable = memberTable {
   method("run") { context, value, args ->
-    context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    context.guarded("run { ... }", CialloNil.INSTANCE) {
+      context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    }
   }
 
   method("then") { context, value, args ->
-    context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    context.guarded("then { ... }", CialloNil.INSTANCE) {
+      context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    }
   }
 
   method("apply") { context, value, args ->
-    context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    context.guarded("apply { ... }", CialloNil.INSTANCE) {
+      context.interpreter.executeBlock((value as CialloBlockValue).block, blockBindings(args))
+    }
   }
 }
 

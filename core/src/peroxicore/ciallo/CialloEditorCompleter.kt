@@ -2,6 +2,7 @@ package peroxicore.ciallo
 
 import peroxicore.ciallo.ops.*
 import peroxicore.ciallo.value.*
+import peroxicore.scene.*
 import peroxicore.ui.*
 
 /**
@@ -88,6 +89,7 @@ class CialloEditorCompleter @JvmOverloads constructor(
     addHostFunctions(offers, start, caret, at, raw)
     addScopeNames(offers, start, caret, at, raw)
     addBufferDeclarations(offers, start, caret, at, raw, text)
+    addBlockBindings(offers, start, caret, at, raw, text)
     addCompletionHints(offers, start, caret, at, raw)
     addHostActionModifiers(offers, linePrefix, start, caret, at, raw)
     // Snippets, only while typing a bare name.
@@ -155,6 +157,107 @@ class CialloEditorCompleter @JvmOverloads constructor(
           replaceStart = start,
           replaceEnd = caret,
           detail = type.name.lowercase(),
+          kind = CodeCompletionKind.FIELD,
+        ),
+      )
+    }
+  }
+
+  /**
+   * Offers the members of `@it` when it is a block binding from an enclosing scope function.
+   *
+   * `build @Blocks.duo then { @it. }` resolves `@it` to `Building` through the host surface's
+   * `functionResolvedReturns` metadata, so the resolved value's members complete. A chain starting
+   * at `@it` (`@it.showConfig().`) resolves the first step against the block type and follows the
+   * member returns of the following steps, exactly like `addCallResultMembers`.
+   */
+  private fun addBlockBindingMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+    text: String,
+  ) {
+    val receiverExpr = prefix.trimEnd('.', ' ')
+    if (receiverExpr.isEmpty()) return
+    val steps = chainSteps(receiverExpr)
+    if (steps.isEmpty() || steps.first().name != "it") return
+    val block = enclosingBlockReceiver(text, caret) ?: return
+    // Initial aliases are the block's own type; then each subsequent member call narrows them.
+    var aliases = block.aliases.toSet()
+    for (step in steps.drop(1)) {
+      aliases =
+        aliases.flatMapTo(linkedSetOf()) { alias ->
+          environment.hostSurface.memberReturnAliases(alias, step.name).ifEmpty {
+            environment.hostSurface.memberResolvedAliases(alias, step.name)
+          }
+        }
+      if (aliases.isEmpty()) return
+    }
+    for (alias in aliases) {
+      for (name in membersOf(alias)) {
+        if (!name.startsWith(member)) continue
+        val label = (if (at) "@" else "") + prefix + name
+        offers.putIfAbsent(
+          label,
+          CodeCompletion(
+            text = label,
+            replaceStart = start,
+            replaceEnd = caret,
+            detail = "member of $alias",
+            kind = CodeCompletionKind.FIELD,
+          ),
+        )
+      }
+    }
+  }
+
+  /**
+   * Offers `@it` / `it` and receiver members inside the block of a scope function (`apply`,
+   * `also`, `let`, `then`, `run`).
+   *
+   * The block bodies are plain text to the editor — nothing executed them — so the receiver is
+   * recovered from the text before the block (`value.apply { ... }`) and the value's members are
+   * offered unqualified, mirroring [peroxicore.ciallo.ops.CialloValueScopeBacking] at runtime.
+   * `let`/`then` only bind `it` (not the receiver's members as scope variables), so only `it` and
+   * `@it` are offered there.
+   */
+  private fun addBlockBindings(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    raw: String,
+    text: String,
+  ) {
+    val receiver = enclosingBlockReceiver(text, caret) ?: return
+    // `@it` is always bound in scope-function blocks, and `it` is the same value.
+    if ("it".startsWith(raw)) {
+      val label = (if (at) "@" else "") + "it"
+      offers.putIfAbsent(
+        label,
+        CodeCompletion(
+          text = label,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = "it: ${receiver.detail}",
+          kind = CodeCompletionKind.VARIABLE,
+        ),
+      )
+    }
+    // `apply`/`also` expose the receiver's members as scope variables; `let`/`then`/`run` do not.
+    if (receiver.fn !in MEMBER_BINDING_FUNCTIONS) return
+    for (member in receiver.members) {
+      if (!member.startsWith(raw)) continue
+      offers.putIfAbsent(
+        member,
+        CodeCompletion(
+          text = member,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = "member of ${receiver.label}",
           kind = CodeCompletionKind.FIELD,
         ),
       )
@@ -612,6 +715,8 @@ class CialloEditorCompleter @JvmOverloads constructor(
     if (at && !request.assignmentOnly) addSymbolVariableOps(offers, start, caret, prefix, member)
     // `value localTo @x` (and `mountTo` / `setTo`) answer for any receiver.
     addReceiverAssignments(offers, start, caret, at, prefix, member)
+    // `apply` / `also` / `let` / `then` / `run` answer for every receiver.
+    addScopeFunctionMembers(offers, start, caret, at, prefix, member)
 
     if (request.assignmentOnly) {
       // This position was claimed purely for the space-separated assignment form; listing the
@@ -632,6 +737,8 @@ class CialloEditorCompleter @JvmOverloads constructor(
         addNamespaceMembers(offers, start, caret, at, prefix, member, request.receiver)
         // A `local`/`mount`ed name is not in the environment; its type comes from the buffer.
         addDeclaredMembers(offers, start, caret, at, prefix, member, text)
+        // `@it.` and `@it.showConfig().` inside a scope-function block see the block value's type.
+        addBlockBindingMembers(offers, start, caret, at, prefix, member, text)
       }
     }
 
@@ -640,6 +747,38 @@ class CialloEditorCompleter @JvmOverloads constructor(
     // word keeps the leading `@`, because `@obj.f` must match a candidate labelled `@obj.field`.
     val rankWord = (if (at) "@" else "") + prefix + member
     return rank(offers.values.toList(), rankWord)
+  }
+
+  /**
+   * The universal scope functions from [peroxicore.ciallo.ops.CialloScopeFunctions] and the block
+   * methods on [CialloBlockValue]: `apply` / `also` / `let` / `then` / `run`.
+   *
+   * They answer on any receiver (not only one value table) and take a block, so they are offered
+   * at every member position. `then` on a promise is added by the host surface; offering it here
+   * keeps hand-written scripts and `run { ... }` discoverable too.
+   */
+  private fun addScopeFunctionMembers(
+    offers: MutableMap<String, CodeCompletion>,
+    start: Int,
+    caret: Int,
+    at: Boolean,
+    prefix: String,
+    member: String,
+  ) {
+    for (name in SCOPE_FUNCTIONS) {
+      if (!name.startsWith(member)) continue
+      val text = (if (at) "@" else "") + prefix + name
+      offers.putIfAbsent(
+        text,
+        CodeCompletion(
+          text = text,
+          replaceStart = start,
+          replaceEnd = caret,
+          detail = SCOPE_FUNCTION_DETAILS[name].orEmpty(),
+          kind = CodeCompletionKind.FUNCTION,
+        ),
+      )
+    }
   }
 
   /**
@@ -841,6 +980,16 @@ class CialloEditorCompleter @JvmOverloads constructor(
       steps += ChainStep(name, call)
 
       while (index < text.length && text[index].isWhitespace()) index++
+      // A bare identifier following a paren-less step is that step's single value argument
+      // (`build blockName` is `build(blockName)`), not another member of the chain: stop so
+      // `at(x, y) build xx then` still resolves `build`'s type.
+      if (!call && index < text.length && (text[index].isLetter() || text[index] == '_')) {
+        var argEnd = index
+        while (argEnd < text.length && (text[argEnd].isLetterOrDigit() || text[argEnd] == '_')) argEnd++
+        // Skip the argument and stop: the type of the chain is the preceding step's result.
+        index = argEnd
+        return steps
+      }
       if (index < text.length && text[index] != '.' && !text[index].isLetterOrDigit()) break
     }
     return steps
@@ -1068,6 +1217,147 @@ class CialloEditorCompleter @JvmOverloads constructor(
     return value
   }
 
+  /** The type description of a `value.apply { ... }`-style block receiver. */
+  private data class BlockReceiver(
+    /** Host alias or builtin type name used in completion details. */
+    val label: String,
+    /** Function name of the block (`apply`, `also`, `let`, `then`, `run`). */
+    val fn: String,
+    /** Human-readable type list, e.g. `Point | Vec`. */
+    val detail: String,
+    /** All aliases of the block value, for resolving chains that start at `@it`. */
+    val aliases: List<String>,
+    /** Receiver member names. */
+    val members: List<String>,
+  )
+
+  /**
+   * Finds the scope-function block the caret sits in and returns its receiver's member surface.
+   *
+   * Walks back over every enclosing `{`, reads the receiver expression before each
+   * (`value apply {`, `value.apply {`, `build @Blocks.duo then {`), and resolves it through the same
+   * paths member completion uses: host surface alias, runtime value, or the `resolvedReturns` alias
+   * for a thenable (`build` -> `Building`). Nested plain blocks (`ifTrue(...) { ... }`) are skipped
+   * so an `@it` from an outer scope block still completes.
+   */
+  private fun enclosingBlockReceiver(text: String, caret: Int): BlockReceiver? {
+    // Find every unmatched `{` before the caret, innermost first.
+    var depth = 0
+    var opens = ArrayList<Int>()
+    var index = caret - 1
+    while (index >= 0) {
+      val ch = text[index]
+      when {
+        ch == '"' -> {
+          // Walk back to the opening quote, skipping escapes.
+          var quote = index - 1
+          while (quote >= 0 && text[quote] != '"' && text[quote] != '\n') {
+            if (text[quote] == '\\') quote--
+            quote--
+          }
+          if (quote >= 0 && text[quote] == '"') index = quote
+        }
+        ch == '}' -> depth++
+        ch == '{' -> {
+          if (depth == 0) opens.add(index) else depth--
+        }
+      }
+      index--
+    }
+    // The call before `{` is `receiver.fn` or `receiver fn`, optionally with `(...)` arguments.
+    val scopeFunctions = setOf("apply", "also", "let", "then", "run")
+    for (open in opens) {
+      // A chain may wrap onto following lines, so rejoin the whole statement before matching.
+      val header = statementHeader(text, open).replace('\n', ' ')
+      // Match `... .name` or `... name` for the scope function at the end of the header.
+      val match =
+        Regex("""^\s*(.+?)\s*\.?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\([^)]*\))?\s*$""").matchEntire(header)
+          ?: continue
+      val receiverText = match.groupValues[1].trim()
+      val fn = match.groupValues[2]
+      if (fn !in scopeFunctions || receiverText.isEmpty()) continue
+
+      val aliases = aliasesForReceiverText(receiverText)
+      // An inner scope-function block **shadows** any outer one: even if its receiver's type is
+      // unknown (e.g. `config let { @it. }` where `config` has no alias), `@it` inside is that
+      // block's value, never an outer `then`'s Building. Skip it instead of falling through.
+      val primary = aliases?.firstOrNull() ?: return null
+      val members = membersOf(primary)
+      if (members.isEmpty()) return null
+      return BlockReceiver(primary, fn, aliases.joinToString(" | "), aliases, members)
+    }
+    return null
+  }
+
+  /**
+   * The statement text before [end] (the `{` of a block), joined across continuation lines.
+   *
+   * A chain may wrap (`at(1, 3)` on one line, `.build(...)` on the next), so lines starting with
+   * `.` or following a line that ends with `.`/`(`/`,` are glued back onto the header.
+   */
+  private fun statementHeader(text: String, end: Int): String {
+    var start = text.lastIndexOf('\n', (end - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+    while (start > 0) {
+      val prevEnd = start - 1
+      val prevStart = text.lastIndexOf('\n', prevEnd - 1).let { if (it < 0) 0 else it + 1 }
+      val prevLine = text.substring(prevStart, prevEnd).trim()
+      val current = text.substring(start, end).trimStart()
+      if (prevLine.isEmpty()) {
+        start = prevStart
+        continue
+      }
+      if (current.startsWith(".") || prevLine.endsWith(".") || prevLine.endsWith("(") || prevLine.endsWith(",")) {
+        start = prevStart
+      } else {
+        break
+      }
+    }
+    return text.substring(start, end).trimEnd()
+  }
+
+  /** The host/value type aliases [receiverText] denotes, without running any host code. */
+  private fun aliasesForReceiverText(receiverText: String): List<String>? {
+    val value = resolveReceiver(receiverText.removePrefix("@"))
+    if (value is CialloHostValue) return listOf(value.typeName)
+    if (value != null) return listOf(value.kind.displayName.lowercase())
+
+    // A scene variable registered only through `completionTypes` (`config`, `dialog`) has no binder
+    // metadata; its alias list comes from the environment.
+    environment.completionTypes[receiverText.trim().removePrefix("@")]?.let { return it }
+
+    // A call chain: use the host surface return metadata, and fall back to `resolvedReturns` for
+    // thenable results (`build` returns `Promise<Self, Building?>`, whose own type may not be
+    // aliased) so `build @Blocks.duo then { @it. }` completes `Building` members.
+    val steps = chainSteps(receiverText)
+    if (steps.isEmpty()) return null
+    val surface = environment.hostSurface
+    val head = steps.first()
+    // A chain rooted at `@it` is resolved by the caller via the enclosing block's type.
+    if (head.name == "it") return null
+    var aliases =
+      (surface.functionReturnAliases(head.name) + surface.functionResolvedAliases(head.name))
+        .ifEmpty { environment.completionTypes[head.name].orEmpty() }
+        .toSet()
+    if (aliases.isEmpty()) return null
+    for (step in steps.drop(1)) {
+      aliases = aliases.flatMapTo(linkedSetOf()) { alias ->
+        surface.memberReturnAliases(alias, step.name).ifEmpty { surface.memberResolvedAliases(alias, step.name) }
+      }
+      if (aliases.isEmpty()) return null
+    }
+    return aliases.toList()
+  }
+
+  /** Every member name a host alias or built-in type alias exposes. */
+  private fun membersOf(alias: String): List<String> {
+    val surfaceMembers = environment.hostSurface.memberNames(alias).toList()
+    if (surfaceMembers.isNotEmpty()) return surfaceMembers
+    if (alias == "ElementQuery") return CialloElementQuery.QUERY_MEMBERS
+    val builtin =
+      CialloStaticType.entries.firstOrNull { it.name.equals(alias, true) }?.members().orEmpty()
+    return builtin.toList()
+  }
+
   private fun kindOf(value: CialloValue): CodeCompletionKind =
     when (value) {
       is CialloNativeValue -> CodeCompletionKind.FUNCTION
@@ -1098,6 +1388,25 @@ class CialloEditorCompleter @JvmOverloads constructor(
      */
     @JvmField
     val RECEIVER_ASSIGNMENTS: List<String> = listOf("localTo", "mountTo", "setTo")
+
+    /** Universal scope functions and block methods that answer on every receiver. */
+    @JvmField
+    val SCOPE_FUNCTIONS: List<String> = listOf("apply", "also", "let", "run", "then")
+
+    /** Scope functions whose block exposes the receiver's members as unqualified names. */
+    @JvmField
+    val MEMBER_BINDING_FUNCTIONS: Set<String> = setOf("apply", "also")
+
+    /** Completion details for [SCOPE_FUNCTIONS]. */
+    @JvmField
+    val SCOPE_FUNCTION_DETAILS: Map<String, String> =
+      mapOf(
+        "apply" to "value apply { ... } -> value",
+        "also" to "value also { it -> ... } -> value",
+        "let" to "value let { it -> ... } -> result",
+        "run" to "block run() / value run { ... }",
+        "then" to "value then { it -> ... } -> thenable",
+      )
   }
 }
 

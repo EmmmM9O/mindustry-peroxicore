@@ -890,11 +890,12 @@ interface WorldPonderActionScopeTemplate<Self : WorldPonderActionScopeTemplate<S
 
   @ApiDoc(
     summary = "为这个建筑弹出配置面板。",
+    returns = "配置面板 Table",
     exampleKt = "building.showConfig()",
+    exampleCiallo = "building.showConfig()",
   )
-  fun Building.showConfig() {
-    input.showConfig(this)
-  }
+  @ToAction
+  fun Building.showConfig(): Table = input.showConfig(this)
 
   @ApiDoc(
     summary = "关闭当前建筑配置面板。",

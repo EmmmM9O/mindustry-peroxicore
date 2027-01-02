@@ -22,12 +22,16 @@ class CialloMemberTable(
   private val callFallback: CialloCallStep? = null,
   private val aliases: Map<String, String> = emptyMap(),
   private val overloadEntries: Map<String, List<CialloOverload>> = emptyMap(),
+  private val dynamicNames: Collection<String> = emptyList(),
 ) : CialloMembers {
   val properties: Collection<String> get() = memberEntries.keys
 
   /** Every member this table advertises to completion and documentation. */
   fun exposedNames(): Collection<String> =
     memberEntries.keys + callEntries.keys + overloadEntries.keys + aliases.keys
+
+  /** Every name this table can answer: its entries plus the dynamic names an open fallback takes. */
+  override fun acceptedNames(): Collection<String> = exposedNames() + dynamicNames
 
   fun canRead(name: String): Boolean = name in memberEntries
 
@@ -131,6 +135,15 @@ open class CialloMemberTableBuilder {
   private val overloadEntries = linkedMapOf<String, MutableList<CialloOverload>>()
   private var memberFallback: CialloMemberStep? = null
   private var callFallback: CialloCallStep? = null
+  private val dynamicNames = linkedSetOf<String>()
+
+  /**
+   * Declares names the fallbacks answer without listing them as entries, so completion and
+   * `apply`-block scope backings can resolve them.
+   */
+  fun dynamicName(name: String) {
+    dynamicNames += name
+  }
 
   /** `value.name`; also answers `value.name()` with no arguments. */
   fun property(name: String, block: CialloMemberFn) {
@@ -174,6 +187,7 @@ open class CialloMemberTableBuilder {
       callFallback,
       aliases,
       overloadEntries.mapValues { it.value.toList() },
+      dynamicNames.toList(),
     )
 }
 

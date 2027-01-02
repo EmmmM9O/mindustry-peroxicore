@@ -38,6 +38,26 @@ class CialloCallContext(
     body: () -> R,
   ): R = interpreter.withBlockScope(block(block, "block").block, bindings, backing, body)
 
+  /**
+   * Runs [block] and catches failures, handing them to [CialloEnvironment.errorHandler].
+   *
+   * Scene scripts run blocks from the game's update loop (promise callbacks, `apply`/`then`
+   * continuations), where an uncaught exception would take Mindustry down. With a handler
+   * installed the failure is logged and [fallback] returned; without one the error propagates so
+   * unit tests and the CLI still see it.
+   */
+  fun <R> guarded(
+    what: String,
+    fallback: R,
+    block: () -> R,
+  ): R =
+    try {
+      block()
+    } catch (error: Throwable) {
+      if (!environment.reportError(error, what)) throw error
+      fallback
+    }
+
   fun format(value: CialloValue): String = CialloValues.formatValue(resolve(value))
 
   fun int(value: CialloValue, what: String): Int =

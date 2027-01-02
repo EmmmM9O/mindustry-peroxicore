@@ -50,7 +50,9 @@ object CialloBuiltins {
       override val name: String get() = "then"
 
       override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue =
-        context.runBlock(args.lastOrNull() ?: CialloNil.INSTANCE)
+        context.guarded("then { ... }", CialloNil.INSTANCE) {
+          context.runBlock(args.lastOrNull() ?: CialloNil.INSTANCE)
+        }
     }
 
   val run: CialloFreeFunction =
@@ -58,11 +60,13 @@ object CialloBuiltins {
       override val name: String get() = "run"
 
       override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue =
-        when (args.size) {
-          0 -> context.error("run expects a block")
-          1 -> context.runBlock(args[0])
-          2 -> context.runBlock(context.block(args[1], "run"), mapOf("it" to context.resolve(args[0])))
-          else -> context.error("run expects one value and a block")
+        context.guarded("run { ... }", CialloNil.INSTANCE) {
+          when (args.size) {
+            0 -> context.error("run expects a block")
+            1 -> context.runBlock(args[0])
+            2 -> context.runBlock(context.block(args[1], "run"), mapOf("it" to context.resolve(args[0])))
+            else -> context.error("run expects one value and a block")
+          }
         }
     }
 
@@ -74,10 +78,12 @@ object CialloBuiltins {
         if (args.size != 2) context.error("repeat expects a count and a block")
         val count = context.int(args[0], "repeat count")
         val block = context.block(args[1], "repeat")
-        var index = 0
-        while (index < count) {
-          context.runBlockInScope(block, mapOf("it" to CialloInt(index)))
-          index++
+        context.guarded("repeat { ... }", CialloNil.INSTANCE) {
+          var index = 0
+          while (index < count) {
+            context.runBlockInScope(block, mapOf("it" to CialloInt(index)))
+            index++
+          }
         }
         return CialloNil.INSTANCE
       }
@@ -90,7 +96,9 @@ object CialloBuiltins {
       override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue {
         if (args.size != 2) context.error("ifTrue expects a condition and a block")
         if (context.bool(args[0], "ifTrue condition")) {
-          context.runBlock(context.block(args[1], "ifTrue"))
+          context.guarded("ifTrue { ... }", CialloNil.INSTANCE) {
+            context.runBlock(context.block(args[1], "ifTrue"))
+          }
         }
         return CialloNil.INSTANCE
       }
@@ -103,25 +111,27 @@ object CialloBuiltins {
       override fun call(context: CialloCallContext, args: List<CialloValue>): CialloValue {
         if (args.isEmpty()) context.error("loop expects a block")
         val block = context.block(args.last(), "loop")
-        when (args.size) {
-          2 -> {
-            val count = context.int(args[0], "loop count")
-            var index = 0
-            while (index < count) {
-              context.runBlockInScope(block, mapOf("it" to CialloInt(index)))
-              index++
+        context.guarded("loop { ... }", CialloNil.INSTANCE) {
+          when (args.size) {
+            2 -> {
+              val count = context.int(args[0], "loop count")
+              var index = 0
+              while (index < count) {
+                context.runBlockInScope(block, mapOf("it" to CialloInt(index)))
+                index++
+              }
             }
-          }
-          1 -> {
-            var iterations = 0
-            while (true) {
-              val result = context.runBlockInScope(block)
-              if (!context.bool(result, "loop condition")) break
-              iterations++
-              if (iterations > 1_000_000) context.error("loop exceeded 1000000 iterations")
+            1 -> {
+              var iterations = 0
+              while (true) {
+                val result = context.runBlockInScope(block)
+                if (!context.bool(result, "loop condition")) break
+                iterations++
+                if (iterations > 1_000_000) context.error("loop exceeded 1000000 iterations")
+              }
             }
+            else -> context.error("loop expects a block, or a count and a block")
           }
-          else -> context.error("loop expects a block, or a count and a block")
         }
         return CialloNil.INSTANCE
       }

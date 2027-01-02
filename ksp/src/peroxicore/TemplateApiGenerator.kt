@@ -150,8 +150,9 @@ class TemplateApiProcessor(
         // The declared result type lets the editor complete `at(1, 3).` with the members of what
         // `at` returns. Scalars and generics have no alias, so they are simply omitted.
         val returns = cialloReturns(function)
+        val resolvedReturns = cialloResolvedReturns(function)
         val doc = cialloDocArg(function)
-        body.appendLine("    binder.free(\"$name\", listOf($list)$record$returns$doc) { _, args ->")
+        body.appendLine("    binder.free(\"$name\", listOf($list)$record$returns$resolvedReturns$doc) { _, args ->")
         body.appendLine("      scope.$name($args)")
         body.appendLine("    }")
         continue
@@ -163,6 +164,7 @@ class TemplateApiProcessor(
       if ((receiverType.declaration as? KSClassDeclaration)?.typeParameters?.isNotEmpty() == true) continue
       val receiver = "receiver as $receiverFqn${nullableMark(receiverType)}"
       val returns = cialloReturns(function)
+      val resolvedReturns = cialloResolvedReturns(function)
       val doc = cialloDocArg(function)
       // `binder.action` additionally registers a position-waiting free function, which only makes
       // sense when the receiver is one of the template's position aliases (Point/Vec/...). On any
@@ -170,14 +172,14 @@ class TemplateApiProcessor(
       // @ToAction there is just a recorded member.
       if (function.hasAnnotation(Annotations.ToAction) && receiverType.actionableAlias(aliases) != null) {
         body.appendLine(
-          "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)$doc) { _, receiver, args ->"
+          "    binder.action($receiverFqn::class.java, \"$name\", listOf($list)$returns$resolvedReturns$doc) { _, receiver, args ->"
         )
       } else {
         val record =
           if (function.returnsUnit() || function.hasAnnotation(Annotations.ToAction)) ", record = true"
           else ""
         body.appendLine(
-          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns$doc) { _, receiver, args ->"
+          "    binder.member($receiverFqn::class.java, \"$name\", listOf($list)$record$returns$resolvedReturns$doc) { _, receiver, args ->"
         )
       }
       // Extension members must be called with the receiver on the left, unlike the Java facade
@@ -426,15 +428,37 @@ class TemplateApiProcessor(
    * Only a class the binder aliases is useful: the editor maps a returned class to an alias and
    * completes that alias's members. Aliases are declared per template, so the check is "is this a
    * non-generic class whose simple name is not scalar".
+   *
+   * A nullable result (`Element?`) keeps its class: `X?::class.java` is not expressible, but the
+   * class literal describes the value when it is present, and completion wants that type.
    */
   private fun cialloReturns(function: KSFunctionDeclaration): String {
     val type = function.returnType?.resolve()?.let(::unwrapAlias) ?: return ""
-    if (type.isMarkedNullable) return ""
     val declaration = type.declaration as? KSClassDeclaration ?: return ""
     if (declaration.typeParameters.isNotEmpty()) return ""
     val fqn = declaration.qualifiedName?.asString() ?: return ""
     if (isScalar(fqn) || fqn.startsWith("kotlin.") || fqn == "kotlin.Unit") return ""
     return ", returns = $fqn::class.java"
+  }
+
+  /**
+   * The `, resolvedReturns = X::class.java` argument for a function whose result is a thenable
+   * carrying a resolved host type, such as Ponder's `Promise<Self, Building?>`.
+   *
+   * Completion offers the resolved value's members inside `then { @it. }`. The second type
+   * argument is the value `Promise.cialloThen` receives; nullable marks are stripped because
+   * `X?::class.java` is not expressible. Anything else returns `""`.
+   */
+  private fun cialloResolvedReturns(function: KSFunctionDeclaration): String {
+    val type = function.returnType?.resolve()?.let(::unwrapAlias) ?: return ""
+    val declaration = type.declaration as? KSClassDeclaration ?: return ""
+    if (declaration.simpleName.asString() != "Promise") return ""
+    val resolved = type.arguments.getOrNull(1)?.type?.resolve()?.let(::unwrapAlias) ?: return ""
+    val resolvedDeclaration = resolved.declaration as? KSClassDeclaration ?: return ""
+    if (resolvedDeclaration.typeParameters.isNotEmpty()) return ""
+    val fqn = resolvedDeclaration.qualifiedName?.asString() ?: return ""
+    if (isScalar(fqn) || fqn.startsWith("kotlin.") || fqn == "kotlin.Unit") return ""
+    return ", resolvedReturns = $fqn::class.java"
   }
 
   private fun unwrapAlias(type: KSType): KSType {
@@ -510,14 +534,15 @@ class TemplateApiProcessor(
     val type = unwrapAlias(parameter.type.resolve())
     val fqn = type.declaration.qualifiedName?.asString()
     val reference = "args[$index]"
+    val nullable = nullableMark(type)
     return when (fqn) {
       "kotlin.Int" -> "$reference as Int"
       "kotlin.Float" -> "$reference as Float"
-      "kotlin.String" -> "$reference as String"
+      "kotlin.String" -> "$reference as String$nullable"
       "kotlin.Boolean" -> "$reference as Boolean"
       "kotlin.Byte" -> "$reference as Byte"
       "kotlin.Any" -> reference
-      else -> "$reference as ${fqn ?: "Any"}${nullableMark(type)}"
+      else -> "$reference as ${fqn ?: "Any"}$nullable"
     }
   }
 

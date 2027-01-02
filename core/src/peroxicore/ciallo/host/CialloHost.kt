@@ -165,6 +165,13 @@ class CialloHostOverload(
    * offered. It is informational only; dispatch never reads it.
    */
   val returns: Class<*>? = null,
+  /**
+   * The host class a thenable result resolves to (`Promise<Self, Building?>` -> `Building`).
+   *
+   * Completion uses it inside `then { @it. }` to offer the resolved value's members. Informational
+   * only, like [returns].
+   */
+  val resolvedReturns: Class<*>? = null,
   /** Free-form documentation shown by the editor's completion detail tip. */
   val doc: String = "",
 )
@@ -227,8 +234,14 @@ class CialloChainedPromise(
         CialloInterpreter(promiseContext.environment, promiseContext.interpreter.globalScope)
           .executeBlock(block.block, mapOf("it" to value))
       } catch (error: Throwable) {
-        settle(CialloNil.INSTANCE)
-        throw error
+        // A continuation runs from a host callback (a promise resolving inside the game's update
+        // loop); letting the error escape would crash the game. The host's error handler logs it
+        // and the chain settles with nil so later `then` blocks still get a chance to run.
+        if (!promiseContext.environment.reportError(error, "then { ... }")) {
+          settle(CialloNil.INSTANCE)
+          throw error
+        }
+        CialloNil.INSTANCE
       }
     val nested = result.hostValue as? CialloThenable
     if (nested != null && nested !== this) {
@@ -346,9 +359,10 @@ class CialloHostFunctions(
     record: Boolean = false,
     invoke: (CialloCallContext, Any?, List<Any?>) -> Any?,
     returns: Class<*>? = null,
+    resolvedReturns: Class<*>? = null,
     doc: String = "",
   ): Int {
-    overloads += CialloHostOverload(params, invoke, record, returns, doc)
+    overloads += CialloHostOverload(params, invoke, record, returns, resolvedReturns, doc)
     return overloads.size - 1
   }
 
@@ -363,6 +377,9 @@ class CialloHostFunctions(
 
   /** The host class overload [index] returns, if one was declared. */
   fun returns(index: Int): Class<*>? = overloads[index].returns
+
+  /** The host class a thenable result resolves to, if one was declared (`Promise<Self, Building?>`). */
+  fun resolvedReturns(index: Int): Class<*>? = overloads[index].resolvedReturns
 
   /** Documentation of overload [index], or `""`. */
   fun doc(index: Int): String = overloads[index].doc
@@ -501,8 +518,10 @@ class CialloHostFunctions(
               if (index < continuations.size) {
                 val block = continuations[index]
                 val blockResult =
-                  CialloInterpreter(replay.environment, replay.interpreter.globalScope)
-                    .executeBlock(block.block, mapOf("it" to value))
+                  replay.guarded("then { ... }", CialloNil.INSTANCE) {
+                    CialloInterpreter(replay.environment, replay.interpreter.globalScope)
+                      .executeBlock(block.block, mapOf("it" to value))
+                  }
                 val nested = blockResult.hostValue as? CialloThenable
                 if (nested != null) {
                   nested.cialloThen { resolved -> runChain(index + 1, wrap(resolved)) }
@@ -554,8 +573,10 @@ class CialloHostFunctions(
               if (index < continuations.size) {
                 val block = continuations[index]
                 val blockResult =
-                  CialloInterpreter(replay.environment, replay.interpreter.globalScope)
-                    .executeBlock(block.block, mapOf("it" to value))
+                  replay.guarded("then { ... }", CialloNil.INSTANCE) {
+                    CialloInterpreter(replay.environment, replay.interpreter.globalScope)
+                      .executeBlock(block.block, mapOf("it" to value))
+                  }
                 val nested = blockResult.hostValue as? CialloThenable
                 if (nested != null) {
                   nested.cialloThen { resolved -> runChain(index + 1, wrap(resolved)) }
@@ -706,7 +727,17 @@ class CialloHostBinder(
     tables.getOrPut(type) { CialloMemberTableBuilder() }
   }
 
-  private fun aliasName(type: Class<*>): String = aliases[type] ?: type.simpleName
+  /**
+   * Alias name for [type], or the alias of a registered superclass (`Table` -> `Element`).
+   *
+   * A template function returning `Table` (the config panel of `showConfig()`) has no alias of its
+   * own, but its members are the `Element` surface; mapping it to that alias lets completion offer
+   * `click`/`highlight`/child queries on the returned value.
+   */
+  private fun aliasName(type: Class<*>): String =
+    aliases[type]
+      ?: aliases.entries.lastOrNull { (registered, _) -> registered.isAssignableFrom(type) }?.value
+      ?: type.simpleName
 
   /** Member tables are frozen after [install], so wrapping per frame allocates no tables. */
   private val frozenTables = linkedMapOf<Class<*>, CialloMembers>()
@@ -774,9 +805,10 @@ class CialloHostBinder(
     params: List<CialloHostParam>,
     record: Boolean = false,
     returns: Class<*>? = null,
+    resolvedReturns: Class<*>? = null,
     doc: String = "",
     body: (CialloCallContext, List<Any?>) -> Any?,
-  ): Int = functionGroup(name).add(params, record, { context, _, args -> body(context, args) }, returns, doc)
+  ): Int = functionGroup(name).add(params, record, { context, _, args -> body(context, args) }, returns, resolvedReturns, doc)
 
   /** Registers a member overload, e.g. `Point.setBlock(block)`. */
   fun member(
@@ -785,11 +817,12 @@ class CialloHostBinder(
     params: List<CialloHostParam>,
     record: Boolean = false,
     returns: Class<*>? = null,
+    resolvedReturns: Class<*>? = null,
     doc: String = "",
     body: (CialloCallContext, Any, List<Any?>) -> Any?,
   ): Int = memberGroup(type, name).add(params, record, { context, receiver, args ->
     body(context, receiver ?: throw CialloRuntimeException("'$name' needs a receiver"), args)
-  }, returns, doc)
+  }, returns, resolvedReturns, doc)
 
   /** Every host class a free function may return, across its overloads. */
   fun returnTypes(name: String): List<Class<*>> = overloadReturnTypes(functions[name])
@@ -822,6 +855,8 @@ class CialloHostBinder(
     type: Class<*>,
     name: String,
     params: List<CialloHostParam>,
+    returns: Class<*>? = null,
+    resolvedReturns: Class<*>? = null,
     doc: String = "",
     body: (CialloCallContext, Any, List<Any?>) -> Any?,
   ): Int {
@@ -829,7 +864,7 @@ class CialloHostBinder(
     val freeIndex =
       free.add(params, record = true, invoke = { context, receiver, args ->
         body(context, receiver ?: throw CialloRuntimeException("'$name' needs a receiver"), args)
-      }, doc = doc)
+      }, returns = returns, resolvedReturns = resolvedReturns, doc = doc)
     free.markPending(freeIndex)
     if (free.position == null) {
       free.position = {
@@ -837,7 +872,16 @@ class CialloHostBinder(
           ?: throw CialloRuntimeException("host binding has no position function '$positionFunction'")
       }
     }
-    return member(type, name, params, record = true, doc = doc, body = body)
+    return member(
+      type,
+      name,
+      params,
+      record = true,
+      returns = returns,
+      resolvedReturns = resolvedReturns,
+      doc = doc,
+      body = body,
+    )
   }
 
   /** Publishes every registered free function; member tables travel with wrapped values. */
@@ -880,6 +924,9 @@ class CialloHostBinder(
       name: String,
       args: List<CialloValue>,
     ): CialloValue? = primary.call(context, value, name, args) ?: extra.call(context, value, name, args)
+
+    override fun acceptedNames(): Collection<String> =
+      (primary.acceptedNames() + extra.acceptedNames()).distinct()
   }
 
   /**
@@ -892,6 +939,7 @@ class CialloHostBinder(
     val functions = linkedMapOf<String, List<List<CialloHostParam>>>()
     val actions = linkedMapOf<String, Set<String>>()
     val functionReturns = linkedMapOf<String, List<String>>()
+    val functionResolved = linkedMapOf<String, List<String>>()
     val functionDocs = linkedMapOf<String, String>()
     this.functions.forEach { (name, group) ->
       if (name in skipped) return@forEach
@@ -901,17 +949,22 @@ class CialloHostBinder(
       if (group.hasPending) actions[name] = group.paramNames()
       val returns = returnTypes(name).map(::aliasName)
       if (returns.isNotEmpty()) functionReturns[name] = returns
+      val resolved =
+        (0 until group.size).mapNotNull { group.resolvedReturns(it) }.map(::aliasName).distinct()
+      if (resolved.isNotEmpty()) functionResolved[name] = resolved
       val doc = (0 until group.size).map { group.doc(it) }.firstOrNull { it.isNotEmpty() }
       if (doc != null) functionDocs[name] = doc
     }
 
     val members = linkedMapOf<String, MutableMap<String, List<List<CialloHostParam>>>>()
     val memberReturns = linkedMapOf<String, MutableMap<String, List<String>>>()
+    val memberResolved = linkedMapOf<String, MutableMap<String, List<String>>>()
     val memberDocs = linkedMapOf<String, MutableMap<String, String>>()
     this.members.forEach { (type, groups) ->
       val typeName = aliasName(type)
       val table = members.getOrPut(typeName) { linkedMapOf() }
       val returns = memberReturns.getOrPut(typeName) { linkedMapOf() }
+      val resolvedTable = memberResolved.getOrPut(typeName) { linkedMapOf() }
       val docs = memberDocs.getOrPut(typeName) { linkedMapOf() }
       groups.forEach { (name, group) ->
         if (name in skipped) return@forEach
@@ -920,6 +973,9 @@ class CialloHostBinder(
         if (group.hasPending) actions[name] = group.paramNames()
         val memberAliases = memberReturnTypes(type, name).map(::aliasName)
         if (memberAliases.isNotEmpty()) returns[name] = memberAliases
+        val resolved =
+          (0 until group.size).mapNotNull { group.resolvedReturns(it) }.map(::aliasName).distinct()
+        if (resolved.isNotEmpty()) resolvedTable[name] = resolved
         val doc = (0 until group.size).map { group.doc(it) }.firstOrNull { it.isNotEmpty() }
         if (doc != null) docs[name] = doc
       }
@@ -934,6 +990,8 @@ class CialloHostBinder(
       memberReturns = memberReturns,
       functionDocs = functionDocs,
       memberDocs = memberDocs,
+      functionResolvedReturns = functionResolved,
+      memberResolvedReturns = memberResolved,
     )
   }
 }

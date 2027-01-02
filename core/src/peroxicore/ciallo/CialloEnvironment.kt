@@ -93,6 +93,40 @@ class CialloEnvironment(
   /** Extra names a host wants completed even though no value or binding describes them. */
   val completionWords: MutableSet<String> = linkedSetOf()
 
+  /**
+   * Static completion types for free names that are not published through a binder alias.
+   *
+   * `config()` / `dialog()` are scene variables injected as [CialloCallableValue]s rather than
+   * binder actions, so completion would otherwise not know their result type; recording the alias
+   * here lets `@it.` and chained calls complete the query's members.
+   */
+  val completionTypes: MutableMap<String, List<String>> = linkedMapOf()
+
+  /**
+   * 宿主提供的运行时错误处理器。
+   *
+   * 场景脚本的回放发生在游戏每帧的 update 里，异常如果冒到宿主就会直接崩溃；宿主设置这个回调后，
+   * 作用域函数（`apply`/`also`/`let`/`then`）和协程步骤的错误都交给它记录，脚本本身继续往下走。
+   * 默认 `null` 时保持抛出异常，单测和 CLI 仍然能拿到错误。
+   */
+  var errorHandler: ((Throwable, String) -> Unit)? = null
+
+  /**
+   * Reports a failed block or continuation to [errorHandler], or rethrows when no handler is set.
+   *
+   * Returns `true` when the error was handled (the caller should continue with a fallback value).
+   */
+  fun reportError(error: Throwable, what: String): Boolean {
+    if (error is CialloAwaitSignal) throw error
+    val handler = errorHandler ?: return false
+    try {
+      handler(error, what)
+    } catch (_: Throwable) {
+      // A broken error handler must not take the game down either.
+    }
+    return true
+  }
+
   /** Host-defined modules importable by name with `import "name"`. */
   val modules: MutableMap<String, CialloModule> = linkedMapOf()
 

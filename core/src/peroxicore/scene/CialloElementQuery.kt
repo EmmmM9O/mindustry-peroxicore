@@ -89,6 +89,10 @@ class CialloElementQuery(
   }
 
   companion object {
+    /** Names [query] answers through the table fallbacks. */
+    val QUERY_MEMBERS: List<String> =
+      listOf("child", "childOrNull", "find", "imageButton", "textButton", "highlight", "clickIndicator", "clickAt", "label", "click", "element")
+
     private fun numberValue(value: CialloValue): Float? =
       when (value) {
         is CialloInt -> value.value.toFloat()
@@ -188,6 +192,9 @@ class CialloElementQuery(
         callFallback { context, value, name, args ->
           (value as? CialloElementQuery)?.let { query(context, it, name, args) }
         }
+        // The query table answers these through its fallbacks; listing them lets completion and
+        // `apply { highlight() }`-style blocks resolve them.
+        for (name in QUERY_MEMBERS) dynamicName(name)
       }
     }
   }

@@ -56,6 +56,19 @@ object CialloPonder {
     // World actions and timeline functions are discovered at runtime; list the ones an editor
     // should complete even before any scene has been defined against this environment.
     environment.completionHints.putAll(SCENE_HINTS)
+    // `config` / `dialog` are scene variables whose value is a UI query; record the alias so
+    // completion can expand `config let { @it. }` even before the editor language is built.
+    environment.completionTypes["config"] = listOf("ElementQuery")
+    environment.completionTypes["dialog"] = listOf("ElementQuery")
+    // Scene replay runs inside PonderCore.update; a Ciallo failure in a block or promise callback
+    // must be logged, never left to crash the game.
+    environment.errorHandler = { error, what ->
+      if (error is CialloException) {
+        Log.err("[Ciallo] 场景脚本运行失败 (@): @", what, error.message ?: error.toString())
+      } else {
+        Log.err("[Ciallo] 场景脚本运行失败 (@)", what, error)
+      }
+    }
   }
 
   /** Runs [source] against [environment], registering every scene it defines. */

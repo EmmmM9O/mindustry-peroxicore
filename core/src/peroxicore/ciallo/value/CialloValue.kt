@@ -62,6 +62,15 @@ interface CialloMembers {
     name: String,
     args: List<CialloValue>,
   ): CialloValue? = null
+
+  /**
+   * Names this table answers dynamically, for completions and `apply`-block scope backings.
+   *
+   * Open tables (a fallback answering every name) can advertise what they accept; a plain
+   * [CialloMemberTable] already lists its entries through [CialloMemberTable.exposedNames] and can
+   * leave this empty.
+   */
+  fun acceptedNames(): Collection<String> = emptyList()
 }
 
 /** Values that own named properties; used by completion and documentation. */

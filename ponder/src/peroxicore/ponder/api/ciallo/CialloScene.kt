@@ -162,6 +162,10 @@ class CialloSceneScope(
       "dialog",
       elementQuery({ peroxicore.ponder.PonderCore.activeDialog() }, binder, clickIntercept),
     )
+    // `config` / `dialog` are plain natives (not binder actions), so completion cannot infer their
+    // result type from `hostSurface`; record the query alias so `config let { @it. }` completes.
+    environment.completionTypes["config"] = listOf("ElementQuery")
+    environment.completionTypes["dialog"] = listOf("ElementQuery")
     // Publish the scene's surface so an editor completing against this environment offers
     // `build`/`at`/`frame`/`world` with signatures, even though the binder wrote into a block
     // scope that the environment's global scope cannot enumerate. Several scenes share one
