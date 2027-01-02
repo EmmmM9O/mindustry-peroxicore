@@ -33,6 +33,7 @@ plugins {
 }
 
 val modVersion = getProperty("modVersion") ?: System.getenv("MOD_VERSION") ?: "0"
+val modVersionName = getProperty("modVersionName") ?: System.getenv("MOD_VERSION_NAME") ?: "Radical"
 
 subprojects {
   apply(plugin = "java-library")
@@ -72,7 +73,7 @@ subprojects {
   ksp {
     arg("pxc_project_dir", moduleDir)
     arg("mod_version", modVersion)
-    arg("mod_subtitle", "Radical")
+    arg("mod_subtitle", modVersionName)
     arg("mod_author", "Stellarcus")
     arg("min_game_version", Versions.mindustry.substring(1))
     arg("mod_repo", "https://github.com/EmmmM9O/mindustry-peroxicore")
@@ -209,7 +210,7 @@ subprojects {
       }
   }
   group = "com.github.emmmM9O"
-  version = "main-SNAPSHOT"
+  version = modVersion
   publishing {
     publications {
       create<MavenPublication>("library") {
